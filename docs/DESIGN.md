@@ -1,17 +1,24 @@
 # CtrlG — 当前设计方案
 
-> 状态：方案阶段，**未实现、未验证**
+> 状态：方案阶段，**未实现、未验证**；本版为一轮方案压力测试后的收敛稿
 > 日期：2026-11-12
-> 方法：联网查证（官方文档 / 项目 README）＋ Windows 平台工程判断；本轮未做实机验证
-> 目标：Windows 常驻小工具，在「打开 / 保存」文件对话框里用快捷键把路径切到当前文件管理器打开的文件夹，功能对标 Listary 的 Quick Switch（`Ctrl+G`）
-> 设计重点：**窗口覆盖率**与**失败可控**，不是文件搜索本身
+> 方法：联网查证（官方文档 / 项目 README）＋ Windows 平台工程判断＋方案压力测试；全程未做实机验证
+> 目标：Windows 常驻小工具，在「打开 / 保存」文件对话框旁自动吸附一个目录列表浮层，点击某项即把对话框切到该目录；功能对标 Listary 的 Quick Switch（`Ctrl+G`）
+> 范围：**只做快捷切换**，不做文件搜索 / 索引 / 启动器（避免与 uTools 重叠）；Everything 调用属远期设想，本期不预留抽象
+> 设计重点：通用能力层优先、失败可控、后台占用低
 > 证据口径：`一手` = 官方文档或项目 README 原文；`二手` = 论坛 / 媒体转述且未实测；`推断` = 由已核实事实反推、尚未验证
 
 ---
 
 ## 1. 项目定位
 
-CtrlG 只做一件事：在任意文件对话框里，把目标文件夹快速切到「当前文件管理器正在浏览的目录」。设计上把「取当前路径」与「改对话框路径」拆成两个独立问题，各自分层降级；界面与规则外置，不把长尾适配硬编码进核心。
+CtrlG 只做一件事：文件对话框出现时，在其下方自动吸附一个「最近打开目录」列表，用户点击某项即把该对话框切到这个目录。不做文件搜索、索引、启动器或规则订阅。
+
+立项理由：现有 Quick Switch 实现在部分关键软件上不够完善，而用户已在用 uTools 作为启动器，不适合再装 Listary 这类全功能搜索工具；因此需要一个**只有快捷切换这一项功能**的常驻小工具。
+
+设计上把三件事拆开：**取候选目录列表**（读侧）→ **用户点击选择**（交互）→ **把路径写进对话框**（写侧）。读写两侧各自分层降级，长尾适配以数据外置，不硬编码进核心。
+
+> 命名备注：项目名为 CtrlG，但第一版**不实现 `Ctrl+G` 快捷键**（交互全靠点击）。命名与本期范围不一致，记录在此以免后续误导设计。
 
 ## 2. 问题定义
 
@@ -29,6 +36,8 @@ Listary 官方把 Quick Switch 定义为 signature feature：「quickly jump to 
 
 另有 AHKv2 的 FolderMenuList 等同类实现 [11]。这类工具的共同问题是：界面简陋、对非标准对话框静默失效、适配靠脚本堆分支。
 
+**但要区分两件事**：别的软件在某个窗口上失效，可能是它自己的实现问题（只认 `#32770`、解析标题、未适配 `IFileDialog`、提权限制），**不等于该窗口技术上不可自动化**。本方案以此为戒：先做尽量通用的能力探测层，具体软件（如 AutoCAD 另存为）留到后面再说——该软件本机未安装，当前也无法实测。
+
 ## 3. 已核实事实
 
 | 编号 | 事实 | 来源 | 口径 |
@@ -44,6 +53,10 @@ Listary 官方把 Quick Switch 定义为 signature feature：「quickly jump to 
 | [9] | Listary V7 / 7.1 Beta 官方声明已用 **Rust 重写**（界面、应用逻辑、后台服务） | `listary.com/v7`、官方论坛 7.1 Beta 帖 | 一手 |
 | [10] | Lertaro（原 SwiftList）：`.NET 10 (WPF)`；「自动挂载于 Windows 原生 Open/Save 对话框与 Explorer、Total Commander、Directory Opus、OneCommander」；「三进程架构……独立 Hook 进程 `Lertaro.Service --hook` 安全隔离」 | `github.com/Lertaro/Lertaro` 中文 README | 一手 |
 | [11] | Flow Launcher 有「类似 Listary Ctrl+G 跳转」、Files 有 Listary 集成的 Quick switch、voidtools 论坛有 JumpToFolder / QuickSwitch、小众软件有 [AHKv2] FolderMenuList | 小众软件论坛、`files.community/listary-integration` 等 | 二手，未实测，未记录精确 URL |
+| [12] | egui 官方定位为「immediate mode GUI library for Rust」，并明写「egui is **not a framework**」「doesn't know or care on what OS it is running」；`eframe` 用 `winit` + `egui-wgpu`（默认 wgpu）；Non-goals 含「Native looking interface」；README 自述接口仍在变动、会有破坏性更新 | `github.com/emilk/egui`（`README.md`）、`egui.rs` | 一手 |
+| [13] | Tauri 在 Windows 用 **Microsoft Edge WebView2** 渲染（WRY + `tao`）；官网称二进制可小到 600 KB —— 这是**安装包体积**，不是后台内存占用 | `v2.tauri.app/start/prerequisites`、`v2.tauri.app`、`github.com/tauri-apps/tauri` | 一手 |
+| [14] | ListView 官方定义：「显示一组项目的窗口……比简单 List Box 灵活得多」，可在图标 / 标签右侧的列里显示每项的附加信息；文档另有 Virtual List-View Style 专节 | `learn.microsoft.com/en-us/windows/win32/controls/list-view-controls-overview` | 一手 |
+| [15] | `Inspect.exe`（随 Windows SDK 提供）可查看任意 UI 元素的 UIA 属性 / 控制模式与 MSAA 属性，树视图显示层级、数据视图显示全部暴露属性；UIA 树根为桌面 → 应用窗口 → 菜单 / 按钮 / 列表等，非固定结构、按需构建 | `learn.microsoft.com/en-us/windows/win32/winauto/inspect-objects`、`.../uiauto-treeoverview` | 一手 |
 
 ## 4. 关键判断
 
@@ -85,6 +98,8 @@ AHK 类脚本失效的根因（`推断`，由 [3] 的窗口距离启发式与提
 
 更值得借鉴的是它解决了「N 个应用 × 版本 × 主题 × 语言」维护矩阵的三件事：**规则与引擎彻底分离且默认不带规则**、**订阅把维护成本外移给社区**、**快照审查工具让写规则可离线调试**，而不是自己硬扛长尾。
 
+本期只采用其中两条：**规则外置**与**本地快照**；订阅、社区规则库、自动上传均不做（见 5.4）。
+
 三处不能照搬：
 
 1. **控件树地基**：Android 无障碍是系统级统一 `AccessibilityNodeInfo` 节点树（Compose 也落语义树）；Windows 是 Win32 控件 / MSAA / UIA / Chromium 无障碍树 / Qt 无障碍 / Java Access Bridge 碎片化，且可完全不暴露，需先做多后端归一化层。
@@ -95,42 +110,54 @@ AHK 类脚本失效的根因（`推断`，由 [3] 的窗口距离启发式与提
 
 ## 5. 设计方案
 
-> 口径补充：本节出现的 Windows 具体 API 与类名（`IShellWindows`、`#32770`、`ChangeWindowMessageFilterEx` 等）属平台通用做法，本轮**未逐条核对官方文档**；本节中已核实的仅有 `IFileDialog::SetFolder` 与 `IUIAutomationValuePattern::SetValue` [8]。详见「未决事项」第 11 条。
+> 口径补充：本节出现的部分 Windows 具体 API 与类名（`IShellWindows`、`#32770`、`ChangeWindowMessageFilterEx`、`SysListView32` / `LVS_OWNERDATA`、`IUIAutomationTreeWalker` 签名等）属平台通用做法，**未逐条核对官方文档**；已核实的为 `IFileDialog::SetFolder`、`IUIAutomationValuePattern::SetValue` [8]，以及 UIA 树 / `Inspect.exe` [15]、ListView 控件 [14]。完整待核清单见「未决事项」第 7 条。
 
 ### 5.1 分层架构
 
 ```
-L0 触发层   全局热键 + 文件对话框出现检测
-L1 取路径层 Shell COM 枚举已开文件管理器窗口 → 当前文件夹（多源）
-L2 归一化层 把当前对话框抽象为统一对象：原生 IFileDialog / UIA 元素 / Win32 控件 / 未知
-L3 执行层   分层降级链（5.3）
-L4 规则层   声明式规则 + 订阅 + 快照审查（借鉴 GKD）
-L5 反馈层   不支持提示、操作确认、日志与快照
+L0 触发层   常驻监视「文件对话框出现」；识别到即自动弹出浮层并吸附在对话框下方
+            跟踪移动 / 缩放 / DPI；本期不提供全局快捷键
+L1 取路径层 多源平权枚举已打开文件管理器的目录 → 有序、去重列表（5.2）
+L2 交互层   浮层列表（第一版：原生 ListView [14]）；点击某项才确定目标目录
+L3 归一化层 把目标对话框抽象为统一对象：原生 IFileDialog / UIA 元素 / Win32 控件 / 未知
+L4 执行层   按能力探测分派的降级链（5.3），写入后读回校验
+L5 反馈层   成功 / 降级 / 未识别分类日志；托盘菜单手动保存快照
 ```
 
-核心原则：**引擎不认识具体软件**，软件差异全部落在 L2 归一化与 L4 规则数据里。
+核心原则：**引擎不认识具体软件**，软件差异落在 L3 归一化与规则数据里；「浮层出现」与「把路径写进对话框」是两步，但第一版浮层出现**依赖**对话框识别（范围切割见 5.6）。
 
-### 5.2 取路径侧
+### 5.2 取路径侧：有序、去重的目录列表
 
-用 Shell COM（`IShellWindows`）枚举 Shell 窗口取当前文件夹，**不解析窗口标题**。适配 Explorer / Directory Opus / Total Commander / OneCommander / XYPlorer 多源（[3][10] 已证明这些源可取）。提权窗口读不到时明确降级并告知，不猜测。
+- **多源平权**：Explorer / Directory Opus / Total Commander / XYPlorer 等无高低之分，各自贡献当前打开的目录。
+- **排序**：第一优先 = **最近一次获得焦点的文件管理器窗口（及其激活标签）的当前路径**；其余目录去重后罗列。DOpus 取**激活的那个标签页**。
+- **MRU 判定**：采用「激活顺序近似」——常驻记录文件管理器窗口的焦点变化，触发时刻才枚举各源路径。不持久化历史、不常驻轮询路径变化。已知缺口：同一窗口内多个标签之间的先后无法精确区分，按标签顺序 / Z 序兜底。
+- **`IShellWindows` 降级为一个源**：它枚举注册到 Shell 的窗口（Explorer 系），不覆盖 DOpus 等自绘第三方管理器（枚举范围待核）。[3] 支持 DOpus 靠的是「窗口距离」启发式，正说明不能靠标准 Shell COM 枚举统一处理。
+- 每源须提供独立适配；标题解析只作兜底（会随语言 / 布局 / 版本失效）。提权窗口读不到时明确降级并告知，不猜测。
 
-### 5.3 改对话框侧：分层降级链
+### 5.3 改对话框侧：按能力探测分派的降级链
 
-按优先级依次尝试，失败即降级，全程可观测：
+**按目标窗口实际暴露的能力选路线，不按软件名 / 技术族分类**（同一个软件的「打开」与「另存为」能力可能不同）：
 
 1. **原生 `IFileDialog` 系**：进程内 Hook → `SetFolder` [8]
 2. **UIA**：`IUIAutomationValuePattern::SetValue` 写地址栏 [8]（须元素可写、非只读）
 3. **Win32 控件消息**：`#32770` + Edit / ComboBox + 回车
-4. **兜底**：复制路径到剪贴板 + 明确提示「此窗口不支持自动跳转，请手动粘贴」
+4. **模拟输入**：`SendKeys` 一类，受焦点 / 输入法 / 键盘布局 / 时序 / DPI 影响，**最脆**，只在以上皆不可用时尝试
+5. **兜底**：复制路径到剪贴板 + 明确提示「此窗口不支持自动跳转，请手动粘贴」
 
-**禁止静默失败**。第 4 步必须让用户看见，而不是假装成功。
+两条硬要求：
 
-### 5.4 规则系统
+- **写入后必须读回校验**（落点 == 目标目录），失败立即降级并告知，禁止静默失败；
+- **能力探测全失败**时交给声明式规则补长尾（私有接口 / 坐标 / OCR），规则须带等待、重试、校验、降级的状态机语义 [7]。
 
-- 形态：通用引擎 + 每应用一份声明式规则；**规则外置，默认不带规则** [7]
-- 分发：本地规则 + 远程订阅，规则与引擎版本解耦
-- 调试：快照捕获 + 离线选择器测试（对应 `gkd-kit/inspect` [7]）
-- 与 GKD 的差异：规则需带**状态机语义**（等待条件 / 重试 / 落点校验 / 失败降级），不能只有「选择器 + click」
+> 验收口径：第 5 步只是**可用兜底，不计入成功案例**；只有自动写入并校验通过才算成功。
+
+### 5.4 规则与快照（本期边界）
+
+- **规则**：通用引擎 + 每应用一份声明式规则，**规则外置、默认不带规则** [7]；须带状态机语义（等待 / 重试 / 落点校验 / 失败降级）。**本期是否实现规则引擎未定**（见未决事项），格式示意仅作参考。
+- **不做**：订阅、社区规则库、自动上传、远程分发；审查工具不写进主程序。
+- **快照**：**手动触发**，入口是托盘菜单「保存现场」；离线查看用外部工具或任意编辑器，**不提供内置查看器**（可对照 `gkd-kit/inspect` [7] 的思路，但不自研）。
+- **快照对象**：常驻维护一条「最近前台窗口」记录（排除自己的浮层 / 托盘），只存 `HWND + 时间戳 + 进程名 / 类名`，**不存内容**；触发时对该句柄抓 UIA 树 [15] + 截图 + 「走到第几层、为什么降级、当时选的路径」，导出 `snapshot.json` + `snapshot.png`。句柄失效则明确提示，不抓错窗口凑数。
+- **日志与快照分离**：轻量结构化日志（第几层生效、成功 / 降级 / 未识别分类）仍自动记录，用于度量成功率；重快照（含路径、文件名、窗口标题等敏感信息）才手动抓，导出须显式操作并脱敏。
 
 规则格式示意（**未定案**）：
 
@@ -147,36 +174,38 @@ L5 反馈层   不支持提示、操作确认、日志与快照
 }
 ```
 
-### 5.5 技术栈候选（未定案）
+### 5.5 技术栈（第一版定案）
 
-| 方案 | 优点 | 代价 |
-| --- | --- | --- |
-| A. Rust + `windows-rs` + `cdylib` Hook DLL + egui / iced / slint / Tauri | 单文件、低常驻、原生 COM 与注入直接 | GUI 自搭、Windows 绑定较新、UIPI 需自行处理 |
-| B. C# / .NET 10 WPF（Lertaro 路线 [10]） | COM interop / UIA 一等公民、GUI 省事、已有可行先例 | 需 .NET 运行时、常驻占用较高 |
-| C. 混合：Rust 核心 + Tauri WebView 前端 | 兼顾原生能力与界面效率 | 两层构建、体积增大 |
+| 项 | 决定 |
+| --- | --- |
+| 核心 | Rust + `windows-rs`（Shell COM / UIA / Win32 绑定） |
+| 浮层 | **原生 ListView** [14] + 无边框、不抢焦点、置顶、吸附跟随窗口 |
+| 托盘 | 原生托盘图标 + 菜单（含「保存现场」） |
+| 快照 | JSON + PNG 文件，外置查看 |
+| 第一版**不做** | `Ctrl+G` 快捷键、自动跳转开关、规则订阅、内置审查器、界面美化 |
 
-选择依据应是「能否低成本实现 5.3 的降级链与 L2 归一化」，而非语言性能。
+**egui 移到「美化阶段再评估」**：第一版用原生控件是为先验证核心链路（自动吸附 → 点击跳转 → 能力探测写入），并避开 wgpu 上下文在「每次打开 / 保存都弹浮层」热路径上的冷启动风险 [12]。届时需实测首次弹出延迟与常驻占用，再决定是否引入 `eframe`。Tauri 已否决 [13]：为一个低频界面引入 WebView2 运行时与前端工具链不划算。B（C# / .NET 10 WPF [10]）保留为备选，不作本期路线。
+
+选择依据始终是「能否低成本实现 5.3 的降级链与 L3 归一化」，而非语言性能。
 
 ### 5.6 安全与失败处理
 
-- 误操作代价高：关键动作提供确认 / 撤销路径，不做静默点击
-- 提权窗口需服务或提权 + 消息过滤，并明确标注不处理的场景
-- 每步结果可观测（日志 + 快照），便于社区回报规则失效
-- 规则的「不支持」是一等状态，不是异常吞掉
+- **选中即执行即天然确认**：点击列表项才跳转；Esc / 点外面取消，零副作用。本期不做「自动跳到最近窗口」（避免绕开确认、且会在每次对话框出现时自动写入）。
+- **误操作代价高**：不做静默点击；任何写入后必须校验，失败即降级并显式告知。
+- **识别不到目标对话框**：本期不弹浮层、不硬塞降级 UI；用户从托盘菜单手动抓快照，交给人补适配，日志记「未识别」。这是明确的**范围切割**，不是异常吞掉。
+- **提权窗口**需服务或提权 + 消息过滤，并明确标注不处理的场景（[3] 已证实读不到提权文件管理器）。
+- 每步结果可观测（日志 + 快照）；「成功 / 降级 / 未识别」均是一等状态。
 
 ## 6. 未决事项
 
-1. 自研 vs 直接使用 Lertaro / Flow Launcher / Listary V7
-2. 最终技术栈（A / B / C）
-3. 规则格式、订阅协议、快照工具是否自研
-4. 是否需要服务 / 提权，及其安全边界
-5. 支持范围：Win10 / 11、x64 / ARM64；文件管理器清单
-6. 「确认」策略的具体形态（防误操作 vs 效率）
-7. Chromium 上传对话框是否走原生 `IFileDialog`（待核）
-8. Listary V7 中 Quick Switch 的免费 / Pro 归属（待核）
-9. Lertaro 的 Hook 进程是否即用于对话框挂载（README 未明说两者关联，目前仅为推断 [10]）
-10. Windows 多后端归一化层的具体接口（待设计）
-11. Windows 侧具体 API / 类名的官方文档核对（`IShellWindows`、`#32770` 控件链、`ChangeWindowMessageFilterEx`）
+1. **规则引擎本期是否实现**，以及规则格式与 `snapshot.json` 的最小字段定义（快照要交给人读，字段不定就交不出去）
+2. **自动吸附 / 常驻监视的实现边界**：窗口事件监听方式、位置跟随、DPI / 多屏；以及第一版后台占用的实测口径（浮层是每次打开 / 保存都弹的热路径）
+3. **提权 / UIPI 边界**：是否引入服务或提权，及消息过滤的实际处理
+4. **支持范围**：Win10 / 11、x64 / ARM64、第一版文件管理器清单
+5. **第一批验收 spike**：DOpus 取激活标签路径、能力探测各层成功率、窗口行为（不抢焦点 / 置顶 / 吸附）、egui 冷启动（美化阶段）
+6. **egui 美化阶段评估**：列表呈现自由度（来源列、过滤框、分组配色）vs `eframe` + wgpu 依赖树与首次弹出延迟
+7. **待核事实**：Chromium 上传对话框是否走原生 `IFileDialog`；`IShellWindows` 枚举范围；`SysListView32` / `WC_LISTVIEW` / `LVS_OWNERDATA` 具体常量名；`IUIAutomationTreeWalker` 签名；`#32770` 控件链；`ChangeWindowMessageFilterEx`
+8. **远期（不进本期、不预留抽象）**：Everything 搜索调用、界面美化、`Ctrl+G` 快捷键、自动跳转设置
 
 ## 7. 参考来源
 
@@ -191,3 +220,7 @@ L5 反馈层   不支持提示、操作确认、日志与快照
 - [9] `https://www.listary.com/v7`、Listary 官方论坛 7.1 Beta 帖 — 官方，一手
 - [10] `https://github.com/Lertaro/Lertaro`（`Readmes/zh-CN.md`）— 项目 README，一手
 - [11] 小众软件论坛（`meta.appinn.net`、`appinn.com`）、`files.community/listary-integration`、voidtools 论坛 — 二手转述，未实测，未记录精确 URL
+- [12] `https://github.com/emilk/egui`（`README.md`，main 分支）、`https://www.egui.rs/` — 官方，一手
+- [13] `https://v2.tauri.app/start/prerequisites/`、`https://v2.tauri.app/`、`https://github.com/tauri-apps/tauri`（README）— 官方，一手
+- [14] `https://learn.microsoft.com/en-us/windows/win32/controls/list-view-controls-overview` — Microsoft Learn，一手
+- [15] `https://learn.microsoft.com/en-us/windows/win32/winauto/inspect-objects`、`https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-treeoverview` — Microsoft Learn，一手
