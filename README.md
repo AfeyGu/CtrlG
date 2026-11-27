@@ -20,12 +20,22 @@ cargo run
   落点以地址栏 UIA 读回比对为准，跳转后恢复用户原文件名。
 - 目录来源（MVP）：仅 Explorer（`IShellWindows`），按前台激活序近似 MRU，排除对话框当前目录。
 
-## 验收（另存为场景）
+## 验收
+
+一键全跑（编译 + 单测 + 三模式验收，改动后必跑）：
+
+```
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\verify.ps1
+```
+
+单测（含 CLSID 激活、Shell 项接口、已知文件夹反查）：`cargo test --release`。
+三模式验收（逐个跑）：
 
 ```
 cargo build
 powershell -NoProfile -ExecutionPolicy Bypass -File tests\acceptance_test.ps1 -Mode save
 powershell -NoProfile -ExecutionPolicy Bypass -File tests\acceptance_test.ps1 -Mode open
+powershell -NoProfile -ExecutionPolicy Bypass -File tests\acceptance_test.ps1 -Mode savekf
 ```
 
 脚本会自动：起 CtrlG → 开一个 Explorer 窗口 → 独立进程弹真实 WinForms 保存/打开对话框 →

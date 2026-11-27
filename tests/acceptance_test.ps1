@@ -49,6 +49,7 @@ public class W {
   [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageTimeoutW")] public static extern IntPtr SendMsgText(IntPtr h, uint msg, UIntPtr w, string l, uint flags, uint timeout, out UIntPtr result);
   [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageTimeoutW")] public static extern IntPtr SendMsgSB(IntPtr h, uint msg, UIntPtr w, StringBuilder l, uint flags, uint timeout, out UIntPtr result);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
   [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint msg, UIntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint flags, int dx, int dy, uint data, UIntPtr extra);
@@ -270,6 +271,42 @@ Start-Sleep -Milliseconds 400
 $keptVisible = $false
 [void][W]::EnumWindows({ param($h, $l) if ([W]::Class($h) -eq 'CtrlGListWnd' -and [W]::IsWindowVisible($h)) { $script:keptVisible = $true }; return $true }, [IntPtr]::Zero)
 Check '跳转后浮层保留' $keptVisible
+# 点击浮层会把激活沿 owner 链转移走（历史坑）：jump 尾部拉回，点完可直接继续打字
+$fgH = [W]::GetForegroundWindow()
+Check '跳转后对话框保持前台' ($fgH -eq $dialog)
+
+# 原地再点当前目录项（回归「不去重当前目录 + 原地短路」：零写入零副作用）
+Start-Sleep -Milliseconds 300
+$logNow3 = Get-Content $ctrlgLog -Raw -Encoding UTF8
+$delta3 = if ($logNow3.Length -gt $logBefore.Length) { $logNow3.Substring($logBefore.Length) } else { $logNow3 }
+$popLine3 = ($delta3 -split "`n" | Where-Object { $_ -match '\[弹出\]' } | Select-Object -Last 1)
+$items3 = @(); $rowH3 = 0
+if ($popLine3 -match '\[弹出\]\s*(\d+) 项 \[([^\]]*)\]，行高 (\d+)') {
+    $items3 = ($Matches[2] -split ' \| ')
+    $rowH3 = [int]$Matches[3]
+}
+$idx3 = -1
+for ($i = 0; $i -lt $items3.Count; $i++) {
+    if ("$($items3[$i])".TrimEnd('\') -ieq $target.TrimEnd('\')) { $idx3 = $i; break }
+}
+if ($idx3 -ge 0 -and $rowH3 -gt 0) {
+    $pr3 = New-Object RECT
+    [void][W]::GetWindowRect($popup, [ref]$pr3)
+    $cx3 = [int](($pr3.L + $pr3.R) / 2)
+    $cy3 = [int]($pr3.T + $idx3 * $rowH3 + $rowH3 / 2 + 1)
+    [void][W]::SetCursorPos($cx3, $cy3)
+    Start-Sleep -Milliseconds 120
+    [W]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+    [W]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 800
+    $addrStill = Read-Address $dialog
+    $boxStill = if ($Mode -ne 'open') { [W]::ReadText($edit) } else { '' }
+    $nameStillOk = ($Mode -eq 'open') -or ("$boxStill" -eq $userFile)
+    $addrStillOk = "$addrStill".TrimEnd('\') -ieq $target.TrimEnd('\')
+    Check '原地再点：地址不变、文件名未被路径污染' ($addrStillOk -and $nameStillOk) "addr='$addrStill' box='$boxStill'"
+} else {
+    Write-Host 'NOTE  原地再点跳过（刷新列表未含当前目录项）'
+}
 
 # ---------- 8. 误提交哨兵 ----------
 $after = Get-ChildItem $target -ErrorAction SilentlyContinue | ForEach-Object Name
@@ -324,7 +361,23 @@ if ($dialog2 -ne [IntPtr]::Zero) {
     } else {
         Write-Host 'NOTE  空态判据跳过（本机还开着其他 Explorer 窗口，列表非空）'
     }
-    [void][W]::PostMessageW($dialog2, 0x0010, [UIntPtr]::Zero, [IntPtr]::Zero)
+    # Esc 取消回归（历史坑：低级钩子重复安装导致 Esc 静默失效）：
+    # Esc#1 只收浮层、对话框无恙；Esc#2 才到达对话框并关闭它
+    [W]::keybd_event(0x1B, 0, 0, [UIntPtr]::Zero)
+    [W]::keybd_event(0x1B, 0, 2, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 600
+    $popupAfterEsc = $false
+    [void][W]::EnumWindows({ param($h, $l) if ([W]::Class($h) -eq 'CtrlGListWnd' -and [W]::IsWindowVisible($h)) { $script:popupAfterEsc = $true }; return $true }, [IntPtr]::Zero)
+    $dlg2Alive = [W]::IsWindow($dialog2)
+    Check 'Esc#1 只收浮层，对话框无恙' ((-not $popupAfterEsc) -and $dlg2Alive)
+    [W]::keybd_event(0x1B, 0, 0, [UIntPtr]::Zero)
+    [W]::keybd_event(0x1B, 0, 2, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 1200
+    $dlg2Closed = (-not [W]::IsWindow($dialog2))
+    Check 'Esc#2 关闭对话框' $dlg2Closed
+    if (-not $dlg2Closed) {
+        [void][W]::PostMessageW($dialog2, 0x0010, [UIntPtr]::Zero, [IntPtr]::Zero)
+    }
     $hostProc2.WaitForExit(8000) | Out-Null
 } else {
     Get-Process -Id $hostProc2.Id -ErrorAction SilentlyContinue | Stop-Process -Force

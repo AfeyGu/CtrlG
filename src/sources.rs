@@ -99,3 +99,59 @@ fn url_to_path(url: &str) -> Option<String> {
         hr.is_ok().then(|| String::from_utf16_lossy(&buf[..len as usize]))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
+    };
+
+    /// CLSID_ShellWindows 尾段曾凭记忆写错（00A008A90DC5 → REGDB_E_CLASSNOTREG，真值
+    /// 00A0C90A8F39）：此测试钉住 coclass 必须可激活，写错立即红。
+    #[test]
+    fn shell_windows_coclass_activates() {
+        unsafe {
+            assert!(CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok());
+            let sw = CoCreateInstance::<_, IShellWindows>(&CLSID_SHELL_WINDOWS, None, CLSCTX_ALL);
+            let ok = sw.is_ok();
+            CoUninitialize();
+            assert!(ok, "IShellWindows 创建失败——检查 CLSID_SHELL_WINDOWS 是否仍为 exdisp.h 实值");
+        }
+    }
+
+    /// Win11 26100 实测：Shell 窗口项只暴露 IWebBrowserApp（QI IWebBrowser2 一律
+    /// E_NOINTERFACE）。有任何窗口项时至少一项必须 QI 成 IWebBrowserApp；
+    /// 枚举为空（无 explorer 窗口）则跳过。
+    #[test]
+    fn shell_item_casts_to_webbrowserapp() {
+        unsafe {
+            assert!(CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok());
+            let sw = CoCreateInstance::<_, IShellWindows>(&CLSID_SHELL_WINDOWS, None, CLSCTX_ALL)
+                .expect("IShellWindows 创建失败");
+            let count = sw.Count().unwrap_or(0);
+            let mut cast_ok = false;
+            let mut checked = 0;
+            for i in 0..count {
+                let mut v: VARIANT = std::mem::zeroed();
+                {
+                    let inner = &mut *v.Anonymous.Anonymous;
+                    inner.vt = VT_I4;
+                    inner.Anonymous.lVal = i;
+                }
+                let Ok(disp) = sw.Item(&v) else { continue };
+                checked += 1;
+                if disp.cast::<IWebBrowserApp>().is_ok() {
+                    cast_ok = true;
+                    break;
+                }
+            }
+            CoUninitialize();
+            if checked == 0 {
+                println!("skip: 当前无 Shell 窗口项（无 explorer 窗口打开）");
+                return;
+            }
+            assert!(cast_ok, "Shell 窗口项 QI IWebBrowserApp 全部失败（26100 须用基类接口）");
+        }
+    }
+}
