@@ -6,6 +6,7 @@
 #![windows_subsystem = "windows"]
 
 mod dialog;
+mod rules;
 mod icon;
 mod log;
 mod opus;

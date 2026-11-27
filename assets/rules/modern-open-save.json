@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "id": "modern-open-save",
+  "match": {
+    "windowClass": "#32770",
+    "requires": [
+      { "class": "SHELLDLL_DefView", "visible": true },
+      { "class": "Button", "id": 1, "visible": true }
+    ]
+  },
+  "targets": {
+    "filenameEdit": [
+      { "kind": "win32", "class": "Edit", "id": 1152, "visible": true },
+      { "kind": "win32", "class": "Edit", "visible": true, "parent": { "class": "ComboBox", "id": 1148 } },
+      { "kind": "win32", "class": "Edit", "id": 1001, "visible": true,
+        "parent": { "class": "ComboBox", "id": 0, "parent": { "class": "FloatNotifySink" } } }
+    ],
+    "submit": { "kind": "win32", "class": "Button", "id": 1, "visible": true },
+    "addressBar": { "kind": "win32", "class": "ToolbarWindow32", "id": 1001, "visible": true, "all": true }
+  }
+}

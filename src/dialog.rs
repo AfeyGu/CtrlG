@@ -87,6 +87,54 @@ unsafe fn children_of(hwnd: HWND) -> Vec<CtrlInfo> {
     list
 }
 
+/// 规则引擎兜底：内置规则匹配成功时，用规则里的定位器解析控件。
+fn from_rules(hwnd: HWND, cs: &[CtrlInfo]) -> Option<DlgControls> {
+    let ctrls: Vec<crate::rules::Ctrl> = cs
+        .iter()
+        .map(|c| crate::rules::Ctrl {
+            hwnd: c.hwnd,
+            parent: c.parent,
+            class: c.cls.clone(),
+            id: c.id,
+            visible: c.vis,
+        })
+        .collect();
+    let class = class_of(hwnd);
+    for rule in crate::rules::builtin_rules() {
+        if !crate::rules::matches(&rule, &class, &ctrls) {
+            continue;
+        }
+        let pick = |name: &str| -> Vec<HWND> {
+            rule.targets
+                .get(name)
+                .map(|spec| {
+                    spec.locators()
+                        .iter()
+                        .flat_map(|loc| crate::rules::resolve_target(loc, &ctrls))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let filename = pick("filenameEdit");
+        let Some(&edit) = filename.first() else { continue };
+        let ok = pick("submit").first().copied().unwrap_or_else(|| unsafe {
+            GetDlgItem(Some(hwnd), IDOK).unwrap_or_default()
+        });
+        let parent = unsafe { GetParent(edit).unwrap_or_default() };
+        let combo = (class_of(parent) == "ComboBox").then_some(parent);
+        let toolbars = pick("addressBar");
+        let defview = ctrls
+            .iter()
+            .find(|c| c.visible && c.class == "SHELLDLL_DefView")
+            .map(|c| c.hwnd)
+            .unwrap_or_default();
+        crate::log::log("规则", &format!("{} 接管 hwnd={:#x}", rule.id, hwnd.0 as isize));
+        return Some(DlgControls { defview, ok, edit, combo, toolbars });
+    }
+    None
+}
+
+
 /// 文件对话框识别（Pane FolderJumpPolicy.h 三条文件名框规则的逐句移植，歧义不接管）。
 pub fn resolve(hwnd: HWND) -> ResolveOutcome {
     unsafe {
@@ -140,6 +188,12 @@ pub fn resolve(hwnd: HWND) -> ResolveOutcome {
                 }
             }
             edit = cand;
+        }
+        // 内置规则兜底：三条硬判据都不命中时，交给规则引擎（docs/adapters.md）
+        if edit.is_none() {
+            if let Some(controls) = from_rules(hwnd, &cs) {
+                return ResolveOutcome::FileDialog(controls);
+            }
         }
         let Some(edit) = edit else {
             return ResolveOutcome::DialogNoFilename;
