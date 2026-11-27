@@ -4,7 +4,7 @@
 #       关闭对话框 → 断言宿主收到 Cancel（未被误提交）→ 断言日志记成功。
 # 用法：powershell -NoProfile -ExecutionPolicy Bypass -File tests\acceptance_test.ps1 [-Mode save|open] [-ExePath <ctrlg.exe>]
 param(
-    [ValidateSet('save', 'open')][string]$Mode = 'save',
+    [ValidateSet('save', 'open', 'savekf')][string]$Mode = 'save',
     [string]$ExePath = (Join-Path $PSScriptRoot '..\target\debug\ctrlg.exe')
 )
 $ErrorActionPreference = 'Stop'
@@ -155,7 +155,9 @@ if (-not $explorerItem) { Finish 1 }
 $resultFile = Join-Path $env:TEMP 'ctrlg-mvptest\host_result.txt'
 Remove-Item $resultFile -ErrorAction SilentlyContinue
 $hostProc = Start-Process powershell -ArgumentList '-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $PSScriptRoot 'dialog_host.ps1'), '-Mode', $Mode -PassThru -WindowStyle Hidden
-$dialogTitle = 'CtrlG-TEST-SAVE'; if ($Mode -eq 'open') { $dialogTitle = 'CtrlG-TEST-OPEN' }
+$dialogTitle = 'CtrlG-TEST-SAVE'
+if ($Mode -eq 'open') { $dialogTitle = 'CtrlG-TEST-OPEN' }
+if ($Mode -eq 'savekf') { $dialogTitle = 'CtrlG-TEST-KF' }
 $dialog = [IntPtr]::Zero; $edit = [IntPtr]::Zero
 $deadline = (Get-Date).AddSeconds(20)
 while ((Get-Date) -lt $deadline -and $dialog -eq [IntPtr]::Zero) {
@@ -179,7 +181,7 @@ Start-Sleep -Milliseconds 400
 
 # ---------- 4. 模拟用户把文件名改成 报价-终稿.xlsx ----------
 $userFile = '报价-终稿.xlsx'
-if ($Mode -eq 'save') {
+if ($Mode -ne 'open') {
     $wrote = [W]::WriteText($edit, $userFile)
     [void][W]::NotifyEditChange($edit)
     Check '模拟用户改文件名' $wrote "edit 文本=$([W]::ReadText($edit))"
@@ -250,7 +252,7 @@ Check '地址栏到达目标目录' $navOk "读到: $addrFinal"
 $dlgAlive = [W]::IsWindow($dialog) -and [W]::IsWindowVisible($dialog) -and (-not [W]::IsIconic($dialog))
 Check '对话框仍开着' $dlgAlive
 
-if ($Mode -eq 'save') {
+if ($Mode -ne 'open') {
     # 恢复是点击后的异步收尾（最长约 0.6s）：轮询等它落定，而不是点击后立即读
     $nameKept = $false; $boxFinal = $null
     $deadline3 = (Get-Date).AddSeconds(3)

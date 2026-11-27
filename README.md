@@ -33,6 +33,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tests\acceptance_test.ps1 -M
 地址栏到达目标目录、对话框仍开着、用户文件名保留、宿主收到 `Cancel`（未被误提交）、
 目标目录无新文件、CtrlG 日志记成功。测试期间屏幕上会短暂出现窗口，属预期。
 
+三种模式：`-Mode save`（另存为主验收）、`-Mode open`（打开冒烟）、
+`-Mode savekf`（另存为且对话框初始停在「文档」——已知文件夹地址栏只显示本地化名的回归用例）。
+
 `tests/dialog_host.ps1` 是被驱动的对话框宿主；`examples/shelltest.rs` 是
 `IShellWindows` 枚举的诊断样例（保留：记录了本机 Windows 26100 的平台事实，
 见下）。

@@ -4,16 +4,24 @@
 //!       → 轮询「文件名框文本已变 && 视图就绪」→ 地址栏读回比对 → 恢复原文件名。
 //! 消息全部走 SendMessageTimeoutW(SMTO_ABORTIFHUNG|SMTO_BLOCK, 1.5s) 定向发送。
 
+use std::collections::HashMap;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+use windows::Win32::UI::Shell::{
+    PathIsDirectoryW, SHGetFileInfoW, SHGetKnownFolderPath, SHFILEINFOW, SHGFI_DISPLAYNAME,
+    FOLDERID_Contacts, FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads,
+    FOLDERID_Favorites, FOLDERID_Links, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Profile,
+    FOLDERID_RoamingAppData, FOLDERID_SavedGames, FOLDERID_SavedPictures, FOLDERID_Videos,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, GetClassNameW, GetDlgCtrlID, GetDlgItem, GetParent, IsWindow, IsWindowVisible,
     SendMessageTimeoutW, SMTO_ABORTIFHUNG, SMTO_BLOCK, WM_GETTEXT, WM_GETTEXTLENGTH, WM_SETTEXT,
 };
-use windows::Win32::UI::Shell::PathIsDirectoryW;
 
 use crate::{pump, uia};
 
@@ -326,21 +334,89 @@ pub unsafe fn set_text(h: HWND, s: &str) -> bool {
 
 // ---------- 地址栏 ----------
 
-/// 从地址栏工具栏的 UIA Name 剥出路径：「地址: C:\\x」/「Address: C:\\x」/裸路径都接受。
+/// 已知文件夹「显示名 → 路径」反查表。
+/// Win11 的对话框地址栏对已知文件夹只显示本地化名（「地址: 文档」），UIA 树里无完整路径；
+/// 显示名经 Shell 动态获取（SHGetFileInfoW），随系统语言自适应，不硬编码。
+fn known_folder_map() -> &'static HashMap<String, String> {
+    static MAP: OnceLock<HashMap<String, String>> = OnceLock::new();
+    MAP.get_or_init(|| unsafe {
+        let mut m = HashMap::new();
+        for id in [
+            FOLDERID_Desktop,
+            FOLDERID_Documents,
+            FOLDERID_Downloads,
+            FOLDERID_Pictures,
+            FOLDERID_Music,
+            FOLDERID_Videos,
+            FOLDERID_Favorites,
+            FOLDERID_Contacts,
+            FOLDERID_Links,
+            FOLDERID_SavedGames,
+            FOLDERID_SavedPictures,
+            FOLDERID_Profile,
+            FOLDERID_RoamingAppData,
+        ] {
+            let Ok(pw) = SHGetKnownFolderPath(&id, Default::default(), None) else { continue };
+            let path = pw.to_string().unwrap_or_default();
+            CoTaskMemFree(Some(pw.0 as *const core::ffi::c_void));
+            if path.is_empty() {
+                continue;
+            }
+            let mut wide: Vec<u16> = path.encode_utf16().collect();
+            wide.push(0);
+            let mut fi = SHFILEINFOW::default();
+            let r = SHGetFileInfoW(
+                PCWSTR::from_raw(wide.as_ptr()),
+                Default::default(),
+                Some(&mut fi as *mut SHFILEINFOW),
+                core::mem::size_of::<SHFILEINFOW>() as u32,
+                SHGFI_DISPLAYNAME,
+            );
+            if r == 0 {
+                continue;
+            }
+            let len = fi.szDisplayName.iter().position(|&c| c == 0).unwrap_or(fi.szDisplayName.len());
+            let display = String::from_utf16_lossy(&fi.szDisplayName[..len]);
+            if !display.is_empty() {
+                m.insert(display.to_lowercase(), path);
+            }
+        }
+        m
+    })
+}
+
+/// 已知文件夹显示名 → 真实路径（如「文档」→ C:\Users\…\Documents）。
+fn resolve_display_name(name: &str) -> Option<String> {
+    known_folder_map().get(&name.trim().to_lowercase()).cloned()
+}
+
+/// 从地址栏工具栏的 UIA Name 剥出路径：「地址: C:\\x」/「Address: C:\\x」/裸路径，
+/// 以及已知文件夹显示名（「地址: 文档」）。
 pub fn parse_address(name: &str) -> Option<String> {
     let t = name.trim();
-    if is_abs_path(t) {
-        return Some(t.to_string());
+    if let Some(p) = as_abs(t) {
+        return Some(p);
     }
     for sep in ['：', ':'] {
         if let Some(pos) = t.find(sep) {
             let rest = t[pos + sep.len_utf8()..].trim_start();
-            if is_abs_path(rest) {
-                return Some(rest.to_string());
+            if let Some(p) = as_abs(rest) {
+                return Some(p);
+            }
+            if let Some(p) = resolve_display_name(rest) {
+                return Some(p);
             }
         }
     }
     None
+}
+
+fn as_abs(s: &str) -> Option<String> {
+    if is_abs_path(s) {
+        Some(s.to_string())
+    } else {
+        None
+    }
 }
 
 pub fn is_abs_path(s: &str) -> bool {
@@ -374,4 +450,42 @@ pub unsafe fn read_current_dir(
 
 pub fn hwnd_str(h: isize) -> String {
     format!("0x{:X}", h)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_absolute_with_prefix() {
+        assert_eq!(parse_address("地址: C:\\Users\\Afey").as_deref(), Some("C:\\Users\\Afey"));
+        assert_eq!(parse_address("Address: D:\\a\\b").as_deref(), Some("D:\\a\\b"));
+        assert_eq!(parse_address("C:\\直接路径").as_deref(), Some("C:\\直接路径"));
+        assert_eq!(parse_address("地址: 不存在的位置名"), None);
+    }
+
+    /// 已知文件夹显示名反查自洽：任一语言系统下，「地址: <Documents 显示名>」
+    /// 都必须解析回 Documents 的真实路径（本机实测补的是「文档」场景）。
+    #[test]
+    fn parse_known_folder_display_name() {
+        unsafe {
+            let pw = windows::Win32::UI::Shell::SHGetKnownFolderPath(
+                &windows::Win32::UI::Shell::FOLDERID_Documents,
+                Default::default(),
+                None,
+            )
+            .expect("SHGetKnownFolderPath(Documents)");
+            let docs_path = pw.to_string().expect("Documents 路径 UTF-16 解码");
+            windows::Win32::System::Com::CoTaskMemFree(Some(pw.0 as *const core::ffi::c_void));
+            assert!(!docs_path.is_empty());
+
+            let map = known_folder_map();
+            let Some((display, _)) = map.iter().find(|(_, p)| **p == docs_path) else {
+                panic!("known_folder_map 未包含 Documents: {docs_path}");
+            };
+            let display = display.clone();
+            let parsed = parse_address(&format!("地址: {display}")).expect("应解析出完整路径");
+            assert_eq!(norm(&parsed), norm(&docs_path));
+        }
+    }
 }
