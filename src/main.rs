@@ -74,6 +74,9 @@ pub struct App {
     pub(crate) pending: Option<Pending>,
     pub popup: Option<popup::Popup>,
     pub busy: bool,
+    /// 跳转进行期间用户切到了别的进程（同进程 owner 焦点抖动不算），
+    /// 用于决定跳转收尾时浮层是否重显
+    pub away: bool,
     pub fg_hook: Option<HWINEVENTHOOK>,
     pub destroy_hook: Option<HWINEVENTHOOK>,
     pub nid: NOTIFYICONDATAW,
@@ -183,6 +186,17 @@ unsafe fn handle_foreground(hwnd: HWND) {
         return;
     }
     let h = hwnd.0 as isize;
+    // 非本会话对话框成为前台：真·别的进程才算「用户切走」（用于跳转收尾的重显判定；
+    // 宿主 owner 的焦点抖动与对话框同 pid，不算）
+    if app.session.as_ref().map(|s| s.hwnd == h).unwrap_or(false) {
+        app.away = false;
+    } else if let Some(s) = app.session.as_ref() {
+        let mut fpid = 0u32;
+        let _ = GetWindowThreadProcessId(hwnd, Some(&mut fpid));
+        if fpid != 0 && fpid != s.pid {
+            app.away = true;
+        }
+    }
     let name = dialog::class_of(hwnd);
     // Explorer 前台激活：记录 MRU 序
     if name == "CabinetWClass" || name == "ExploreWClass" {
@@ -231,11 +245,23 @@ unsafe fn handle_foreground(hwnd: HWND) {
         if let Some((pid, tid, fc)) = resume {
             let uia = app.uia.clone().unwrap();
             let mru = app.mru.clone();
-            let dirs = match dialog::read_current_dir(&uia, &fc.toolbars) {
+            let cur = dialog::read_current_dir(&uia, &fc.toolbars);
+            let dirs = match &cur {
                 Some(_) => sources::collect(&mru),
                 None => Vec::new(),
             };
-            popup::show(app, h, pid, tid, dirs);
+            // 重聚焦自动跳转（用户决策）：切走期间 Explorer 到达的最新位置直接应用，
+            // 不再要求手动点列表。队列首项是实时枚举的最近交互位置（非缓存）。
+            let auto_target = match (dirs.first(), &cur) {
+                (Some(t), Some(c)) if dialog::norm(t) != dialog::norm(c) => Some(t.clone()),
+                _ => None,
+            };
+            if let Some(t) = auto_target {
+                drop(uia);
+                jump_and_refresh(h, &t, true);
+            } else {
+                popup::show(app, h, pid, tid, dirs);
+            }
         }
         return;
     }
@@ -346,25 +372,45 @@ pub unsafe fn on_item_click(idx: usize) {
     if app.busy {
         return; // 跳转进行中，忽略连点
     }
-    let (path, dlg, uia, controls) = {
+    let (path, dlg) = {
         let Some(p) = app.popup.as_ref() else { return };
         let Some(path) = p.items.get(idx) else { return }; // 空态行 idx 越界 → 忽略
         let Some(s) = app.session.as_ref() else { return };
         if s.hwnd != p.dialog {
             return;
         }
-        (path.clone(), p.dialog, app.uia.clone().unwrap(), s.controls.clone())
+        (path.clone(), p.dialog)
     };
-    // 点击后浮层保留（对话框活着列表就活着），跳转后刷新列表
+    jump_and_refresh(dlg, &path, false);
+}
+
+/// 执行一次跳转并收尾（用户点击与重聚焦自动跳转共用链路）。
+/// `auto=true` 表示来自重聚焦自动跳转（日志/来源区分）。
+unsafe fn jump_and_refresh(dlg: isize, path: &str, auto: bool) {
+    let app = app();
+    if app.busy {
+        return;
+    }
+    let (uia, controls) = {
+        let Some(s) = app.session.as_ref() else { return };
+        if s.hwnd != dlg {
+            return;
+        }
+        (app.uia.clone().unwrap(), s.controls.clone())
+    };
+    // 发起跳转时对话框必然是前台（点击浮层 / 重聚焦自动跳）；
+    // 跳转期间 away 置位表示用户真切去了别的进程
+    app.away = false;
     app.busy = true;
-    let out = dialog::jump(&uia, HWND(dlg as *mut _), &controls, &path);
+    let out = dialog::jump(&uia, HWND(dlg as *mut _), &controls, path);
     app.busy = false;
     match &out {
         dialog::JumpOutcome::Success => {
-            log::log("成功", &format!("hwnd={} -> {}", dialog::hwnd_str(dlg), path));
+            let tag = if auto { "自动成功" } else { "成功" };
+            log::log(tag, &format!("hwnd={} -> {}", dialog::hwnd_str(dlg), path));
         }
         dialog::JumpOutcome::NotConsumed => {
-            let m = format!("hwnd={} -> {} 对话框未消费输入（2s）", dialog::hwnd_str(dlg), path);
+            let m = format!("hwnd={} -> {} 对话框未消费输入（2s）{}", dialog::hwnd_str(dlg), path, if auto { "（自动跳转）" } else { "" });
             log::log("失败", &m);
             balloon(&m);
         }
@@ -377,20 +423,20 @@ pub unsafe fn on_item_click(idx: usize) {
             log::log("疑似成功", &format!("hwnd={} 跳转中对话框已关闭", dialog::hwnd_str(dlg)));
         }
     }
-    // 会话延续：对话框还活着 → 刷新列表；对话框仍是前台则浮层常驻重显（用户语义：
-    // 对话框活着列表就活着；点击瞬间的焦点抖动不算离开），用户已切走则只备数据
+    // 会话延续：对话框还活着 → 刷新列表；用户没切走（away=false）则浮层常驻重显
+    // （用户语义：对话框活着列表就活着；owner 焦点抖动由 away 按 pid 排除）
     if IsWindow(Some(HWND(dlg as *mut _))).as_bool() {
         let dirs = match dialog::resolve(HWND(dlg as *mut _)) {
             ResolveOutcome::FileDialog(fc) => collect_for(&fc),
             _ => Vec::new(),
         };
-        let is_fg = GetForegroundWindow().0 as isize == dlg;
         let (pid, tid) = app.session.as_ref().map(|s| (s.pid, s.tid)).unwrap_or((0, 0));
-        if is_fg {
-            popup::show(app, dlg, pid, tid, dirs);
-        } else {
+        if app.away {
             popup::refresh_items(app, dirs);
+        } else {
+            popup::show(app, dlg, pid, tid, dirs);
         }
+        app.away = false;
     }
 }
 
@@ -495,6 +541,7 @@ fn main() {
             pending: None,
             popup: None,
             busy: false,
+            away: false,
             fg_hook: None,
             destroy_hook: None,
             nid: nid.clone(),

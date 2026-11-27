@@ -47,4 +47,5 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tests\acceptance_test.ps1 -M
 ```
 
 断言清单：地址栏到达目标目录、对话框仍开着、用户文件名保留（另存为）、宿主 `ShowDialog==Cancel`（未被误提交）、目标目录无新文件、CtrlG 日志记成功。
-浮层行为（点击行=跳转且浮层保留、Esc=收起且对话框无恙、点对话框内部不收）随脚本一并驱动。
+浮层行为（点击行=跳转且浮层保留、Esc=收起且对话框无恙、点对话框内部不收）随脚本一并驱动；
+重聚焦自动跳转（切走浏览再切回 → 直达最新 Explorer 位置）每模式各有独立断言。

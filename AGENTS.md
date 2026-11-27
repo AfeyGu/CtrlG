@@ -35,6 +35,11 @@ handle_foreground → pending(40ms 重试识别，子控件树异步就绪)
       ① 地址栏 UIA 读回比对（原句柄优先，失效重解析——打开型导航会重建控件树）
       ② 等对话框自身回填落定(≤600ms) → 恢复原文件名 → SetForegroundWindow 拉回对话框
   → 刷新列表，浮层常驻
+
+重聚焦自动跳转（用户决策）：handle_foreground 的 resume 分支在切回对话框时，
+若 sources::collect 队首（实时枚举的最近 Explorer 位置）≠ 当前目录，走同一条
+jump_and_refresh 链路自动跳转；跳转期间用户切去别的进程（按 pid 排除宿主 owner
+抖动）则不重显浮层。
 ```
 
 `closed` 集合只记技术性不可服务（权限不足/能力不全/未识别）；Esc、切走前台只是隐藏，

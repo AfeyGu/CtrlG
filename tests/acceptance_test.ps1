@@ -313,6 +313,59 @@ $after = Get-ChildItem $target -ErrorAction SilentlyContinue | ForEach-Object Na
 $noSubmit = (($after -join '|') -eq 'keep.txt')
 Check '目标目录无新文件（未被误提交）' $noSubmit ($after -join '|')
 
+# ---------- 8b. 重聚焦自动跳转（用户决策）----------
+# 切走到 Explorer 并打开另一目录，切回对话框 → 应自动跳到该位置，无需点列表
+$autoDir = Join-Path $env:TEMP 'ctrlg-mvptest\auto-dir'
+New-Item -ItemType Directory -Force -Path $autoDir | Out-Null
+$autoExplorer = Start-Process explorer.exe -ArgumentList "`"$autoDir`"" -PassThru
+$expHwnd = [IntPtr]::Zero
+$deadline = (Get-Date).AddSeconds(10)
+while ((Get-Date) -lt $deadline -and $expHwnd -eq [IntPtr]::Zero) {
+    $founds = New-Object System.Collections.Generic.List[IntPtr]
+    [void][W]::EnumWindows({ param($h, $l) if ([W]::Class($h) -eq 'CabinetWClass' -and [W]::IsWindowVisible($h) -and [W]::Title($h) -like '*auto-dir*') { $founds.Add($h) }; return $true }, [IntPtr]::Zero)
+    if ($founds.Count -gt 0) { $expHwnd = $founds[0]; break }
+    Start-Sleep -Milliseconds 200
+}
+if ($expHwnd -eq [IntPtr]::Zero) {
+    Write-Host 'NOTE  自动跳转断言跳过（auto-dir Explorer 窗口未找到）'
+} else {
+    # 切到 Explorer（此刻 CtrlG 收浮层），再切回对话框 → 触发自动跳转
+    [void][W]::SetForegroundWindow($expHwnd)
+    Start-Sleep -Milliseconds 900
+    [void][W]::SetForegroundWindow($dialog)
+    $autoArrived = $false; $addrAuto = ''
+    $deadline = (Get-Date).AddSeconds(4)
+    while ((Get-Date) -lt $deadline) {
+        Start-Sleep -Milliseconds 200
+        $addrAuto = Read-Address $dialog
+        if ("$addrAuto".TrimEnd('\') -ieq $autoDir.TrimEnd('\')) { $autoArrived = $true; break }
+    }
+    Check '切回后自动跳转到 Explorer 最新位置' $autoArrived "读到: '$addrAuto'"
+    # jump 收尾（恢复文件名、重显浮层）在地址到位之后异步落定：分别轮询等待
+    if ($Mode -ne 'open') {
+        $nameAutoOk = $false; $boxAuto = ''
+        $deadline = (Get-Date).AddSeconds(3)
+        while ((Get-Date) -lt $deadline) {
+            Start-Sleep -Milliseconds 150
+            $boxAuto = [W]::ReadText($edit)
+            if ("$boxAuto" -eq $userFile) { $nameAutoOk = $true; break }
+        }
+        Check '自动跳后文件名保留' $nameAutoOk "框内: '$boxAuto'"
+    }
+    $autoPopup = $false
+    $deadline = (Get-Date).AddSeconds(3)
+    while ((Get-Date) -lt $deadline) {
+        $autoPopup = $false
+        [void][W]::EnumWindows({ param($h, $l) if ([W]::Class($h) -eq 'CtrlGListWnd' -and [W]::IsWindowVisible($h)) { $script:autoPopup = $true }; return $true }, [IntPtr]::Zero)
+        if ($autoPopup) { break }
+        Start-Sleep -Milliseconds 150
+    }
+    Check '自动跳后浮层重显' $autoPopup
+    $logNowA = Get-Content $ctrlgLog -Raw -Encoding UTF8
+    $deltaA = if ($logNowA.Length -gt $logBefore.Length) { $logNowA.Substring($logBefore.Length) } else { $logNowA }
+    Check '日志记录自动成功' ($deltaA -match '\[自动成功\]')
+}
+
 # ---------- 9. 关闭对话框并核对宿主结果 ----------
 if ([W]::IsWindow($dialog)) {
     [void][W]::PostMessageW($dialog, 0x0010, [UIntPtr]::Zero, [IntPtr]::Zero) # WM_CLOSE
@@ -331,6 +384,10 @@ Check '宿主收到 Cancel（未触发保存）' $hostCancel ($hostLine.Trim())
 
 # ---------- 10. 空态：关掉测试开的 Explorer 窗口，再弹一次对话框 ----------
 try { $explorerItem.Quit() } catch { }
+$sh = New-Object -ComObject Shell.Application
+foreach ($w in $sh.Windows()) {
+    if ("$($w.LocationURL)".ToLower().Replace('/','\') -eq $autoDir.ToLower()) { try { $w.Quit() } catch { } }
+}
 Start-Sleep -Milliseconds 800
 $hostProc2 = Start-Process powershell -ArgumentList '-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $PSScriptRoot 'dialog_host.ps1'), '-Mode', $Mode -PassThru -WindowStyle Hidden
 $dialog2 = [IntPtr]::Zero
