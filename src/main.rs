@@ -6,6 +6,7 @@
 #![windows_subsystem = "windows"]
 
 mod dialog;
+mod icon;
 mod log;
 mod opus;
 mod popup;
@@ -18,16 +19,14 @@ use std::sync::atomic::{AtomicPtr, Ordering};
 use std::time::{Duration, Instant};
 
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{
-    CloseHandle, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM,
-};
+use windows::Win32::Foundation::{CloseHandle, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::HiDpi::{
-    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE,
@@ -35,12 +34,12 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DispatchMessageW,
-    EVENT_OBJECT_DESTROY, EVENT_SYSTEM_FOREGROUND, WINEVENT_OUTOFCONTEXT, GetCursorPos,
-    GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, IDC_ARROW, IDI_APPLICATION,
-    IsWindow, KillTimer, LoadCursorW, LoadIconW, MF_STRING, MSG, PeekMessageW, PM_REMOVE,
-    PostMessageW, PostQuitMessage, RegisterClassW, SetForegroundWindow, SetTimer, TPM_NONOTIFY,
-    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WNDCLASSW, WNDPROC,
-    WM_NULL, WM_QUIT, WM_RBUTTONUP, WM_TIMER, WINDOW_STYLE, WS_OVERLAPPED,
+    GetCursorPos, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, IsWindow, KillTimer,
+    LoadCursorW, LoadIconW, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassW,
+    SetForegroundWindow, SetTimer, TrackPopupMenu, TranslateMessage, EVENT_OBJECT_DESTROY,
+    EVENT_SYSTEM_FOREGROUND, HICON, IDC_ARROW, IDI_APPLICATION, MF_STRING, MSG, PM_REMOVE,
+    TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_STYLE, WINEVENT_OUTOFCONTEXT, WM_NULL,
+    WM_QUIT, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WNDPROC, WS_OVERLAPPED,
 };
 
 use dialog::{DlgControls, ResolveOutcome};
@@ -82,6 +81,8 @@ struct DirectoryQuery {
 
 pub struct App {
     pub host: HWND,
+    /// 托盘图标随任务栏深浅切换，退出时释放。
+    tray_icon: Option<HICON>,
     pub uia: Option<windows::Win32::UI::Accessibility::IUIAutomation>,
     pub seq: u64,
     pub mru: HashMap<isize, u64>,
@@ -114,6 +115,21 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 show_tray_menu(hwnd);
             }
             LRESULT(0)
+        }
+        WM_SETTINGCHANGE => {
+            // 任务栏切深浅色时换图标：白/近黑字形各自身份不变，只换配色。
+            let app = app();
+            if let Some(previous) = app.tray_icon.replace(
+                icon::tray(icon::taskbar_is_light())
+                    .unwrap_or_else(|| LoadIconW(None, IDI_APPLICATION).unwrap_or_default()),
+            ) {
+                let mut nid = app.nid.clone();
+                nid.uFlags = NIF_ICON;
+                nid.hIcon = app.tray_icon.unwrap_or_default();
+                let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+                icon::destroy(previous);
+            }
+            DefWindowProcW(hwnd, msg, wp, lp)
         }
         WM_TIMER => {
             match wp.0 {
@@ -226,7 +242,10 @@ unsafe fn handle_foreground(hwnd: HWND, event_time: Option<u32>) {
     let name = dialog::class_of(hwnd);
     // 文件管理器共用同一套激活顺序。事件延迟时也保留这次激活。
     if sources::is_explorer_class(&name)
-        || matches!(name.as_str(), opus::LISTER_CLASS | total_commander::WINDOW_CLASS)
+        || matches!(
+            name.as_str(),
+            opus::LISTER_CLASS | total_commander::WINDOW_CLASS
+        )
     {
         app.seq += 1;
         app.mru.insert(h, app.seq);
@@ -235,7 +254,8 @@ unsafe fn handle_foreground(hwnd: HWND, event_time: Option<u32>) {
     let current_dialog = app.session.as_ref().is_some_and(|s| s.hwnd == h);
     // 用户很快切回时，仍丢弃离开前的查询。早于本次查询的延迟事件不影响它。
     let left_during_query = app.directory_query.as_ref().is_some_and(|query| {
-        query.dialog != hwnd && event_time.is_some_and(|time| time.wrapping_sub(query.started_at) < (1 << 31))
+        query.dialog != hwnd
+            && event_time.is_some_and(|time| time.wrapping_sub(query.started_at) < (1 << 31))
     });
     if !current_dialog && (is_foreground || left_during_query) {
         cancel_directory_query(app);
@@ -290,7 +310,10 @@ unsafe fn handle_foreground(hwnd: HWND, event_time: Option<u32>) {
         return;
     }
     // 新对话框：等子控件树就绪（40ms 步进，2s 上限）
-    app.pending = Some(Pending { hwnd: h, deadline: Instant::now() + Duration::from_millis(2000) });
+    app.pending = Some(Pending {
+        hwnd: h,
+        deadline: Instant::now() + Duration::from_millis(2000),
+    });
     let _ = SetTimer(Some(app.host), TIMER_DETECT, 40, None);
 }
 
@@ -318,14 +341,23 @@ unsafe fn tick_detect() {
         ResolveOutcome::DialogNoFilename => {
             if Instant::now() > deadline {
                 cancel_detect();
-                log::log("未识别", &format!("hwnd={} DefView+IDOK 但无文件名框（选文件夹型？不接管）", dialog::hwnd_str(ph)));
+                log::log(
+                    "未识别",
+                    &format!(
+                        "hwnd={} DefView+IDOK 但无文件名框（选文件夹型？不接管）",
+                        dialog::hwnd_str(ph)
+                    ),
+                );
                 app().closed.insert(ph);
             }
         }
         ResolveOutcome::NotDialog => {
             if Instant::now() > deadline {
                 cancel_detect();
-                log::log("未识别", &format!("hwnd={} #32770 但签名不完整，跳过", dialog::hwnd_str(ph)));
+                log::log(
+                    "未识别",
+                    &format!("hwnd={} #32770 但签名不完整，跳过", dialog::hwnd_str(ph)),
+                );
             }
         }
     }
@@ -348,7 +380,10 @@ unsafe fn serve_dialog(hwnd: HWND, c: DlgControls) {
             let _ = CloseHandle(p);
         }
         Err(_) => {
-            log::log("权限不足", &format!("pid={} hwnd={}，不服务", pid, dialog::hwnd_str(h)));
+            log::log(
+                "权限不足",
+                &format!("pid={} hwnd={}，不服务", pid, dialog::hwnd_str(h)),
+            );
             app.closed.insert(h);
             return;
         }
@@ -360,7 +395,10 @@ unsafe fn serve_dialog(hwnd: HWND, c: DlgControls) {
     };
     // 能力探测：读不回地址栏就不弹浮层（读不回 → 后续也无法校验）
     let Some(current) = dialog::read_current_dir(&uia, &c.toolbars) else {
-        log::log("能力不全", &format!("hwnd={} 地址栏读不回，不服务", dialog::hwnd_str(h)));
+        log::log(
+            "能力不全",
+            &format!("hwnd={} 地址栏读不回，不服务", dialog::hwnd_str(h)),
+        );
         app.closed.insert(h);
         return;
     };
@@ -380,7 +418,15 @@ unsafe fn serve_dialog(hwnd: HWND, c: DlgControls) {
     });
     // 已打开的文件管理器窗口可能获得前台而未收到 WinEvent。会话存续时低频核对。
     let _ = SetTimer(Some(app.host), TIMER_FOREGROUND, 200, None);
-    log::log("识别", &format!("hwnd={} pid={} 当前目录 {}", dialog::hwnd_str(h), pid, current));
+    log::log(
+        "识别",
+        &format!(
+            "hwnd={} pid={} 当前目录 {}",
+            dialog::hwnd_str(h),
+            pid,
+            current
+        ),
+    );
     request_directories(hwnd, false);
 }
 
@@ -415,7 +461,9 @@ unsafe fn cancel_directory_query(app: &mut App) {
 
 unsafe fn tick_directory_query() {
     let app = app();
-    let Some(query) = &mut app.directory_query else { return };
+    let Some(query) = &mut app.directory_query else {
+        return;
+    };
     if let Some(dirs) = query.opus.as_mut().and_then(|opus| opus.poll()) {
         query.directories.splice(..0, dirs);
         query.opus = None;
@@ -428,7 +476,9 @@ unsafe fn tick_directory_query() {
     if query.opus.is_some() {
         return;
     }
-    let Some(query) = app.directory_query.take() else { return };
+    let Some(query) = app.directory_query.take() else {
+        return;
+    };
     let revision = app.directory_revision;
     let _ = KillTimer(Some(app.host), TIMER_DIRECTORIES);
     show_directories(query.dialog, query.resume, revision, query.directories);
@@ -443,9 +493,16 @@ unsafe fn show_directories(
     let h = hwnd.0 as isize;
     let (pid, tid, toolbars, uia) = {
         let state = app();
-        let Some(session) = state.session.as_ref().filter(|s| s.hwnd == h) else { return };
+        let Some(session) = state.session.as_ref().filter(|s| s.hwnd == h) else {
+            return;
+        };
         let Some(uia) = state.uia.clone() else { return };
-        (session.pid, session.tid, session.controls.toolbars.clone(), uia)
+        (
+            session.pid,
+            session.tid,
+            session.controls.toolbars.clone(),
+            uia,
+        )
     };
     let current = dialog::read_current_dir(&uia, &toolbars);
     if current.is_some() {
@@ -483,7 +540,9 @@ pub unsafe fn on_item_click(idx: usize) {
     let (path, dlg) = {
         let Some(p) = app.popup.as_ref() else { return };
         let Some(path) = p.items.get(idx) else { return }; // 空态行 idx 越界 → 忽略
-        let Some(s) = app.session.as_ref() else { return };
+        let Some(s) = app.session.as_ref() else {
+            return;
+        };
         if s.hwnd != p.dialog {
             return;
         }
@@ -501,7 +560,9 @@ unsafe fn jump_and_refresh(dlg: isize, path: &str, auto: bool) {
         return;
     }
     let (uia, controls) = {
-        let Some(s) = app.session.as_ref() else { return };
+        let Some(s) = app.session.as_ref() else {
+            return;
+        };
         if s.hwnd != dlg {
             return;
         }
@@ -519,7 +580,12 @@ unsafe fn jump_and_refresh(dlg: isize, path: &str, auto: bool) {
             log::log(tag, &format!("hwnd={} -> {}", dialog::hwnd_str(dlg), path));
         }
         dialog::JumpOutcome::NotConsumed => {
-            let m = format!("hwnd={} -> {} 对话框未消费输入（2s）{}", dialog::hwnd_str(dlg), path, if auto { "（自动跳转）" } else { "" });
+            let m = format!(
+                "hwnd={} -> {} 对话框未消费输入（2s）{}",
+                dialog::hwnd_str(dlg),
+                path,
+                if auto { "（自动跳转）" } else { "" }
+            );
             log::log("失败", &m);
             balloon(&m);
         }
@@ -529,15 +595,22 @@ unsafe fn jump_and_refresh(dlg: isize, path: &str, auto: bool) {
             balloon(&m);
         }
         dialog::JumpOutcome::DialogGone => {
-            log::log("疑似成功", &format!("hwnd={} 跳转中对话框已关闭", dialog::hwnd_str(dlg)));
+            log::log(
+                "疑似成功",
+                &format!("hwnd={} 跳转中对话框已关闭", dialog::hwnd_str(dlg)),
+            );
         }
     }
     // 打开型对话框导航后可能重建控件，保存新句柄供下一次切回和点选使用。
     let state = crate::app();
-    let controls = IsWindow(Some(dialog_hwnd)).as_bool().then(|| dialog::resolve(dialog_hwnd));
+    let controls = IsWindow(Some(dialog_hwnd))
+        .as_bool()
+        .then(|| dialog::resolve(dialog_hwnd));
     state.away = false;
     state.busy = false;
-    let Some(session) = state.session.as_mut().filter(|s| s.hwnd == dlg) else { return };
+    let Some(session) = state.session.as_mut().filter(|s| s.hwnd == dlg) else {
+        return;
+    };
     let Some(controls) = controls else { return };
     match controls {
         ResolveOutcome::FileDialog(controls) => session.controls = controls,
@@ -636,12 +709,13 @@ fn main() {
         nid.uID = 1;
         nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
         nid.uCallbackMessage = WM_APP_TRAY;
-        nid.hIcon = LoadIconW(None, IDI_APPLICATION).unwrap_or_default();
+        nid.hIcon = icon::tray(icon::taskbar_is_light())
+            .unwrap_or_else(|| LoadIconW(None, IDI_APPLICATION).unwrap_or_default());
         write_wstr(&mut nid.szTip, "CtrlG 目录浮层（MVP）");
-        let tray_added = Shell_NotifyIconW(NIM_ADD, &nid).as_bool();
 
         let mut app = App {
             host,
+            tray_icon: Some(nid.hIcon),
             uia,
             seq: 0,
             mru: HashMap::new(),
@@ -692,6 +766,7 @@ fn main() {
                 Some(h)
             }
         };
+        let tray_added = Shell_NotifyIconW(NIM_ADD, &nid).as_bool();
         if !tray_added {
             log::log("失败", "托盘图标添加失败（仍可运行）");
         }
@@ -722,6 +797,9 @@ fn main() {
             let _ = UnhookWinEvent(hook);
         }
         let _ = Shell_NotifyIconW(NIM_DELETE, &app.nid);
+        if let Some(icon) = app.tray_icon.take() {
+            icon::destroy(icon);
+        }
         log::log("退出", "bye");
         CoUninitialize();
     }

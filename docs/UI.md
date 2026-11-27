@@ -9,6 +9,12 @@
 
 [窗口与滚动实现](../src/popup.rs) · [绘制与字体](../src/popup/appearance.rs) · [长列表验收](../tests/total_commander_acceptance.ps1)
 
+## 应用图标
+
+- 图形取自 Remix Icon 4.9.1 的 `send-ins-fill`，只用字形、透明底，不加底框。 [许可](../assets/RemixIcon-LICENSE.txt)
+- 桌面与 exe 图标用淡蓝色 `#8AB8FA`，由 `tools/make_icon.py` 生成 `assets/app.ico`（16–256 共 8 档），`assets/app.rc` 在编译时写进可执行文件。
+- 托盘图标按任务栏深浅换色：深色任务栏用白色，浅色任务栏用近黑色 `#1B1B1F`；读取 `SystemUsesLightTheme`，系统主题变化时随 `WM_SETTINGCHANGE` 现场替换。
+
 ## egui 材质方案
 
 > 方案待评估。§1–8 描述亚克力、过滤和动画的候选方案，技术验证见 §7。外观研究来源见 §8。

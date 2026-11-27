@@ -5,6 +5,7 @@ edition = "2021"
 
 [build-dependencies]
 embed-manifest = "1.5.1"
+embed-resource = "3"
 
 [dependencies]
 roxmltree = "0.21"

@@ -4,6 +4,10 @@ fn main() {
     if std::env::var_os("CARGO_CFG_WINDOWS").is_some() {
         embed_manifest::embed_manifest(embed_manifest::new_manifest("Note.CtrlG"))
             .expect("unable to embed manifest file");
+        // 可执行文件图标：rc.exe 编译 assets/app.rc（python tools/make_icon.py 生成 app.ico）。
+        let _ = embed_resource::compile("assets/app.rc", embed_resource::NONE);
     }
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=assets/app.rc");
+    println!("cargo:rerun-if-changed=assets/app.ico");
 }
