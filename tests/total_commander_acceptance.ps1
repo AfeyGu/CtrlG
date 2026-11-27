@@ -174,16 +174,17 @@ $shared = Join-Path $work 'shared'
 $rightTab = Join-Path $work '右栏 🐉'
 $fallback = Join-Path $work 'fallback-active'
 $fallbackTab = Join-Path $work 'fallback-tab'
+$extraTabs = @(1..10 | ForEach-Object { Join-Path $work ('归档资料\目录 {0:D2}' -f $_) })
 $archive = Join-Path $work 'virtual.zip'
 $hostProc = $null; $ctrlg = $null; $tc = $null; $other = $null
 $dialog = [IntPtr]::Zero; $tcWindow = [IntPtr]::Zero; $otherWindow = [IntPtr]::Zero
 $exitCode = 0
 try {
-    New-Item -ItemType Directory -Path $testTemp,$appData,$left,$right,$shared,$rightTab,$fallback,$fallbackTab | Out-Null
+    New-Item -ItemType Directory -Path (@($testTemp,$appData,$left,$right,$shared,$rightTab,$fallback,$fallbackTab) + $extraTabs) | Out-Null
     Set-Content -LiteralPath (Join-Path $shared 'example.txt') -Value 'example'
     [IO.Compression.ZipFile]::CreateFromDirectory($shared, $archive)
     $docs = [Environment]::GetFolderPath('MyDocuments')
-    $tc = Start-Tc (Join-Path $work 'export') @($left,$shared,$docs) @($right,$shared,$rightTab) $true
+    $tc = Start-Tc (Join-Path $work 'export') (@($left,$shared,$docs) + $extraTabs) @($right,$shared,$rightTab) $true
     $tcWindow = Wait-For { [TcTest]::FindWindow($tc.Id, 'TTOTAL_CMD', '') } 'TC 导出测试窗口'
     $other = Start-Tc (Join-Path $work 'fallback') @($fallback,$fallbackTab) @($right) $false
     $otherWindow = Wait-For { [TcTest]::FindWindow($other.Id, 'TTOTAL_CMD', '') } 'TC 回退测试窗口'
@@ -209,13 +210,37 @@ try {
     $popupLog = Read-Log | Where-Object { $_ -match '\[弹出\]' } | Select-Object -Last 1
     if ($popupLog -notmatch '，行高 (\d+)') { throw '读取浮层行高失败' }
     $rowHeight = [int]$Matches[1]
-    $rect = New-Object RECT
-    if (-not [W]::GetWindowRect($popup, [ref]$rect)) { throw '读取浮层位置失败' }
+    $list = Get-DirectoryList $popup
+    $pageSize = [W]::ListViewValue($list, 0x1028, 0) # LVM_GETCOUNTPERPAGE
+    $topIndex = [W]::ListViewValue($list, 0x1027, 0) # LVM_GETTOPINDEX
+    $chineseTabs = @($extraTabs | Where-Object { $items -icontains $_ })
+    Require ($chineseTabs.Count -eq $extraTabs.Count) "TC 按系统代码页写出的中文目录全部进入候选（$($chineseTabs.Count)/$($extraTabs.Count)）"
+    Require (($items.Count -gt 10) -and ([W]::ListViewValue($list, 0x1004, 0) -eq $items.Count) -and ($topIndex -eq 0) -and ($pageSize -ge 1) -and ($pageSize -le 10)) '长列表保留全部目录，首屏最多显示 10 项'
+    $viewport = New-Object RECT
+    Require (([W]::GetClientRect($list, [ref]$viewport)) -and ($viewport.B -eq $pageSize * $rowHeight)) '列表视口正好容纳完整行，无横向滚动条'
+
+    $pointer = New-Object POINT
+    $pointer.X = $rowHeight
+    $pointer.Y = [int]($rowHeight / 2)
+    if (-not [W]::ClientToScreen($list, [ref]$pointer)) { throw '读取列表位置失败' }
+    [void][W]::SetCursorPos($pointer.X, $pointer.Y)
+    $targetIndex = 10
+    [void](Wait-For {
+        $script:topIndex = [W]::ListViewValue($list, 0x1027, 0)
+        if ($topIndex -gt 0 -and $targetIndex -ge $topIndex -and $targetIndex -lt ($topIndex + $pageSize)) { return $true }
+        $wheel = if ($topIndex -gt $targetIndex) { 120 } else { -120 }
+        [W]::mouse_event(0x0800, 0, 0, $wheel, [UIntPtr]::Zero)
+    } '滚轮把第 11 项滚入视口' 4)
+    Require ([W]::GetForegroundWindow() -eq $dialog) '滚动列表时对话框保持前台'
+
+    $jumpTarget = $items[$targetIndex]
     $after = @(Read-Log).Count
-    Click-At ([int](($rect.L + $rect.R) / 2)) ([int]($rect.T + $rowHeight / 2 + 1))
+    Click-DirectoryRow $list $targetIndex $rowHeight
     $items = @(Folder-List $after)
     $manual = Read-Log | Select-Object -Skip $after | Where-Object { $_ -match '\[成功\]' } | Select-Object -Last 1
-    Require ($manual -and $manual.TrimEnd('\').EndsWith($left, [StringComparison]::OrdinalIgnoreCase)) '点选 TC 目录后成功跳转并刷新列表'
+    Require ($manual -and $manual.TrimEnd('\').EndsWith($jumpTarget, [StringComparison]::OrdinalIgnoreCase)) '点选第 11 项成功跳转并刷新列表'
+    Require (([W]::GetForegroundWindow() -eq $dialog) -and ([W]::IsWindowVisible($dialog)) -and ((Read-Filename $dialog) -eq '报价.xlsx')) '滚动点选后对话框仍打开并保留文件名'
+    Require ([W]::ListViewValue($list, 0x1027, 0) -eq $topIndex) '同一目录列表刷新后保留滚动位置'
     Require-ExportTargets $after '点选刷新时'
 
     $after = @(Read-Log).Count

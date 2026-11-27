@@ -7,7 +7,10 @@ use std::time::{Duration, Instant};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, WPARAM};
-use windows::Win32::Globalization::{MultiByteToWideChar, CP_ACP, MB_ERR_INVALID_CHARS};
+use windows::Win32::Globalization::{
+    GetLocaleInfoW, MultiByteToWideChar, LOCALE_IDEFAULTANSICODEPAGE, LOCALE_SYSTEM_DEFAULT,
+    MB_ERR_INVALID_CHARS,
+};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::WindowsProgramming::GetPrivateProfileStringW;
 use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
@@ -203,7 +206,7 @@ impl Window {
         self.send(self.hwnd, WM_COPYDATA, 0, &data as *const _ as isize)?;
         // TC 的消息返回值不表示导出成功，以本轮生成的文件为准。
         let bytes = std::fs::read(temp.path().join("tabs.tab")).ok()?;
-        parse_tabs(&bytes)
+        parse_tabs(&bytes, ansi_code_page())
     }
 }
 
@@ -213,7 +216,7 @@ struct PanelTabs {
     paths: Vec<(usize, String)>,
 }
 
-fn parse_tabs(bytes: &[u8]) -> Option<[PanelTabs; 2]> {
+fn parse_tabs(bytes: &[u8], ansi: Option<u32>) -> Option<[PanelTabs; 2]> {
     let mut panels: [PanelTabs; 2] = Default::default();
     let mut panel = None;
     for line in bytes.split(|byte| *byte == b'\n') {
@@ -240,7 +243,7 @@ fn parse_tabs(bytes: &[u8]) -> Option<[PanelTabs; 2]> {
             .and_then(|raw| std::str::from_utf8(raw).ok())
             .and_then(|number| number.parse().ok())
         {
-            if let Some(path) = decode_path(value) {
+            if let Some(path) = decode_path(value, ansi) {
                 panel.paths.push((index, path));
             }
         }
@@ -252,7 +255,24 @@ fn parse_tabs(bytes: &[u8]) -> Option<[PanelTabs; 2]> {
         .then_some(panels)
 }
 
-fn decode_path(bytes: &[u8]) -> Option<String> {
+/// TC 按系统 ANSI 代码页写无 BOM 的路径。本进程清单声明了 UTF-8 活动代码页，
+/// `CP_ACP` 已变成 65001，不能用来解 GBK 字节。
+fn ansi_code_page() -> Option<u32> {
+    let mut text = [0u16; 16];
+    let len = unsafe {
+        GetLocaleInfoW(
+            LOCALE_SYSTEM_DEFAULT,
+            LOCALE_IDEFAULTANSICODEPAGE,
+            Some(&mut text),
+        )
+    };
+    // 返回值含结尾 NUL，先按 NUL 截断再解析。
+    let text = String::from_utf16(&text[..len.max(0) as usize]).ok()?;
+    let digits = text.split('\0').next().unwrap_or_default().trim();
+    digits.parse().ok().filter(|cp| *cp > 0)
+}
+
+fn decode_path(bytes: &[u8], ansi: Option<u32>) -> Option<String> {
     if bytes.contains(&0) {
         return None;
     }
@@ -261,7 +281,7 @@ fn decode_path(bytes: &[u8]) -> Option<String> {
         return String::from_utf8(utf8.to_vec()).ok();
     }
     let mut wide = vec![0; bytes.len()];
-    let len = unsafe { MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, bytes, Some(&mut wide)) };
+    let len = unsafe { MultiByteToWideChar(ansi?, MB_ERR_INVALID_CHARS, bytes, Some(&mut wide)) };
     (len > 0)
         .then(|| String::from_utf16(&wide[..len as usize]).ok())
         .flatten()
@@ -276,7 +296,7 @@ mod tests {
         let bytes = b"[activetabs]\r\n0_path=C:\\Old project\\\r\n2_options=1|0|0|0\r\n\
             2_path=\xef\xbb\xbfC:\\\xe5\x9b\xbe\xe7\x89\x87 \xf0\x9f\x90\x89\\\r\nactivetab=2\r\n\
             [inactivetabs]\r\n0_path=D:\\Photos\\\r\nactivetab=0\r\n";
-        let [source, target] = parse_tabs(bytes).unwrap();
+        let [source, target] = parse_tabs(bytes, Some(936)).unwrap();
         assert_eq!(source.selected, Some(2));
         assert_eq!(
             source.paths,
@@ -287,10 +307,21 @@ mod tests {
     }
 
     #[test]
+    fn decodes_ansi_paths_with_the_system_code_page_not_the_process_one() {
+        // 「C:\归档资料\」在 GBK 下的字节；进程清单声明 UTF-8 后 CP_ACP 已是 65001，按它解会失败。
+        let mut bytes = b"C:\\".to_vec();
+        bytes.extend([0xb9, 0xe9, 0xb5, 0xb5, 0xd7, 0xca, 0xc1, 0xcf, b'\\']);
+        assert_eq!(decode_path(&bytes, Some(936)), Some(r"C:\归档资料\".into()));
+        assert_eq!(decode_path(&bytes, Some(65001)), None);
+        assert_eq!(decode_path(&bytes, None), None);
+    }
+
+    #[test]
     fn rejects_an_incomplete_export() {
-        assert!(
-            parse_tabs(b"[activetabs]\n0_path=C:\\Windows\nactivetab=0\n[inactivetabs]\n")
-                .is_none()
-        );
+        assert!(parse_tabs(
+            b"[activetabs]\n0_path=C:\\Windows\nactivetab=0\n[inactivetabs]\n",
+            Some(936)
+        )
+        .is_none());
     }
 }

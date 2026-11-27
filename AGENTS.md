@@ -56,3 +56,4 @@ UIA 只读（`uia.rs`）；改 `dialog.rs::jump` 的消息序列/恢复时序前
 - 点浮层会把激活沿 owner 链转移走，跳转尾部必须 `SetForegroundWindow` 拉回对话框。
 - DOpusRT `paths` 一次返回全部标签（含后台标签），`active_tab` 标记各栏当前可见的那条；双栏 `tab_state=1` = 源栏，单栏下 `tab_state` 是跨窗口的 source/destination/off 状态，不能用它挑栏：先看「该窗口可见标签是否唯一」，再才用 `tab_state=1` 区分双栏。
 - Total Commander 通过窗口消息读取活动栏和当前目录，后台标签使用 `SAVETABS2`。锁定标签的导出路径可与当前地址不同，压缩包作为活动位置时导出会弹错误。 [Total Commander 接入](docs/total-commander.md)
+- 本进程清单声明 UTF-8 活动代码页，`CP_ACP` 是 65001。解析外部程序写出的 ANSI 文本（如 TC 的 `.tab`）必须用系统默认 ANSI 代码页；`GetLocaleInfoW` 的返回串带结尾 NUL。

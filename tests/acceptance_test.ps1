@@ -171,8 +171,7 @@ Check '浮层出现' ($popup -ne [IntPtr]::Zero)
 if ($popup -eq [IntPtr]::Zero) { Finish 1 }
 
 # ---------- 6. 解析日志得到列表顺序与行高，按几何坐标点击目标行 ----------
-# （本进程 ListView 的 UIA/MSAA 暂不可读——已知缺口见 README；列表内容与行高由 CtrlG 日志输出，
-#   行号 → 弹层窗口矩形内的第 i 行中点，点击用真实鼠标事件）
+# 列表条目由日志读取，点击位置按列表客户区和原生控件的滚动位置计算。
 $logNow = Get-Content $ctrlgLog -Raw -Encoding UTF8
 $delta2 = if ($logNow.Length -gt $logBefore.Length) { $logNow.Substring($logBefore.Length) } else { $logNew }
 $popLine = ($delta2 -split "`n" | Where-Object { $_ -match '\[弹出\]' } | Select-Object -Last 1)
@@ -188,11 +187,12 @@ for ($i = 0; $i -lt $items.Count; $i++) {
 }
 Check '浮层列表含目标目录（日志解析）' ($idx -ge 0 -and $rowH -gt 0) "[$($popLine -replace '\s+', ' ')]"
 if ($idx -lt 0 -or $rowH -le 0) { Finish 1 }
-$pr = New-Object RECT
-[void][W]::GetWindowRect($popup, [ref]$pr)
-$cx = [int](($pr.L + $pr.R) / 2)
-$cy = [int]($pr.T + $idx * $rowH + $rowH / 2 + 1)
-Click-At $cx $cy
+try {
+    Click-DirectoryRow (Get-DirectoryList $popup) $idx $rowH
+} catch {
+    Check '点选列表目录' $false $_.Exception.Message
+    Finish 1
+}
 
 # ---------- 7. 验证跳转结果 ----------
 function Read-Address([IntPtr]$hwnd) {
@@ -264,11 +264,12 @@ for ($i = 0; $i -lt $items3.Count; $i++) {
     if ("$($items3[$i])".TrimEnd('\') -ieq $target.TrimEnd('\')) { $idx3 = $i; break }
 }
 if ($idx3 -ge 0 -and $rowH3 -gt 0 -and [W]::IsWindowVisible($popup)) {
-    $pr3 = New-Object RECT
-    [void][W]::GetWindowRect($popup, [ref]$pr3)
-    $cx3 = [int](($pr3.L + $pr3.R) / 2)
-    $cy3 = [int]($pr3.T + $idx3 * $rowH3 + $rowH3 / 2 + 1)
-    Click-At $cx3 $cy3
+    try {
+        Click-DirectoryRow (Get-DirectoryList $popup) $idx3 $rowH3
+    } catch {
+        Check '原地再点' $false $_.Exception.Message
+        Finish 1
+    }
     Start-Sleep -Milliseconds 800
     $addrStill = Read-Address $dialog
     $boxStill = if ($Mode -ne 'open') { [W]::ReadText($edit) } else { '' }

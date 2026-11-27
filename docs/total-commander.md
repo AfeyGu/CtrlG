@@ -21,7 +21,7 @@ CtrlG 在 `usercmd.ini` 中核对上面的命令定义。使用 `wcmd_*.ini` 注
 
 - TC 的主窗口类为 `TTOTAL_CMD`。`WM_USER+50` 提供活动栏、两栏地址控件及位置类型。CtrlG 读取两栏当前目录，活动栏目录用于置顶和自动跳转。 [窗口查询接口与版本记录](https://www.ghisler.com/history.txt)
 - `SAVETABS2` 导出两栏标签，当前操作栏在 `[activetabs]`，另一栏在 `[inactivetabs]`。CtrlG 用 `WM_COPYDATA` 调用已登记的命令，每窗口每轮单独导出。两栏选中索引用于识别导出中的当前标签，当前标签路径取自地址栏。这也覆盖允许换目录的锁定标签，因为导出可能记录锁定根目录。 [Total Commander 作者论坛](https://www.ghisler.ch/board/viewtopic.php?p=470258)
-- 同一份 `.tab` 文件可同时含系统代码页编码的路径和带 UTF‑8 标记的路径。已在 TC 11.58 x64 验证中文和包含 Emoji 的标签路径。
+- 同一份 `.tab` 文件可同时含系统代码页编码的路径和带 UTF‑8 标记的路径。解码按系统默认 ANSI 代码页进行，不能用进程的 `CP_ACP`：CtrlG 清单声明了 UTF‑8 活动代码页，进程内 `CP_ACP` 已是 65001，按它解 GBK 字节会整行丢弃。已在 TC 11.58 x64 验证中文和包含 Emoji 的标签路径。
 
 ## 查询受限时
 

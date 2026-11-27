@@ -36,10 +36,11 @@ public class W {
   [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageTimeoutW")] public static extern IntPtr SendMsgText(IntPtr h, uint msg, UIntPtr w, string l, uint flags, uint timeout, out UIntPtr result);
   [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageTimeoutW")] public static extern IntPtr SendMsgSB(IntPtr h, uint msg, UIntPtr w, StringBuilder l, uint flags, uint timeout, out UIntPtr result);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
   [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint msg, UIntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
-  [DllImport("user32.dll")] public static extern void mouse_event(uint flags, int dx, int dy, uint data, UIntPtr extra);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint flags, int dx, int dy, int data, UIntPtr extra);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref POINT p);
 
@@ -76,6 +77,12 @@ public class W {
   public static IntPtr SendMsg(IntPtr h, uint msg, UIntPtr w, IntPtr l){
     UIntPtr r; return SendMessageTimeoutW(h, msg, w, l, 0x9, 1500, out r);
   }
+  public static int ListViewValue(IntPtr h, uint msg, int index){
+    UIntPtr result;
+    if (SendMessageTimeoutW(h, msg, (UIntPtr)index, IntPtr.Zero, 3, 500, out result)==IntPtr.Zero)
+      throw new InvalidOperationException("ListView message failed");
+    return checked((int)result.ToUInt64());
+  }
   // WM_SETTEXT 后补 CBN_EDITCHANGE：发给 ComboBox 的父窗口（Pane WriteFilename 语义）
   public static bool NotifyEditChange(IntPtr edit){
     var combo = GetParent(edit);
@@ -92,4 +99,27 @@ function Click-At([int]$X, [int]$Y) {
     Start-Sleep -Milliseconds 120
     [W]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero) # LEFTDOWN
     [W]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero) # LEFTUP
+}
+
+function Get-DirectoryList([IntPtr]$Popup) {
+    $list = [W]::GetDlgItem($Popup, 1)
+    if ($list -eq [IntPtr]::Zero -or [W]::Class($list) -ne 'SysListView32') { throw '找不到目录列表控件' }
+    return $list
+}
+
+function Click-DirectoryRow([IntPtr]$List, [int]$Index, [int]$RowHeight) {
+    $topIndex = [W]::ListViewValue($List, 0x1027, 0) # LVM_GETTOPINDEX
+    $pageSize = [W]::ListViewValue($List, 0x1028, 0) # LVM_GETCOUNTPERPAGE
+    if ($Index -lt $topIndex -or $Index -ge ($topIndex + $pageSize)) {
+        if (-not [W]::ListViewValue($List, 0x1013, $Index)) { throw '目标行无效' } # LVM_ENSUREVISIBLE
+        $topIndex = [W]::ListViewValue($List, 0x1027, 0)
+    }
+    $bounds = New-Object RECT
+    $point = New-Object POINT
+    if (-not [W]::GetClientRect($List, [ref]$bounds)) { throw '读取列表客户区失败' }
+    $point.X = [int]($bounds.R / 2)
+    $point.Y = [int](($Index - $topIndex + 0.5) * $RowHeight)
+    if ($point.Y -lt 0 -or $point.Y -ge $bounds.B) { throw '目标行超出列表客户区' }
+    if (-not [W]::ClientToScreen($List, [ref]$point)) { throw '读取列表位置失败' }
+    Click-At $point.X $point.Y
 }
