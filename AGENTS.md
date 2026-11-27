@@ -55,3 +55,4 @@ UIA 只读（`uia.rs`）；改 `dialog.rs::jump` 的消息序列/恢复时序前
 - 对话框停在已知文件夹（如「文档」）时地址栏只显示本地化名，`parse_address` 经显示名反查补齐。
 - 打开型对话框消费 IDOK 时销毁重建 Edit/工具栏句柄，轮询句柄必须容忍失效。
 - 点浮层会把激活沿 owner 链转移走，跳转尾部必须 `SetForegroundWindow` 拉回对话框。
+- DOpusRT `paths` 的 `tab_state`：双栏时 `1` = 源栏（唯一可用），单栏时是 source/destination/off 的跨窗口复制状态，不能用它挑栏。选目录先看「该窗口可见标签是否唯一」，再才用 `tab_state=1` 区分双栏。

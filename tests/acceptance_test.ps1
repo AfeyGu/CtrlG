@@ -44,6 +44,10 @@ public class W {
   [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr hDlg, int id);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);
+  [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint cmd);
+  [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint attach, uint attachTo, bool fAttach);
+  [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr SendMessageTimeoutW(IntPtr h, uint msg, UIntPtr w, IntPtr l, uint flags, uint timeout, out UIntPtr result);
   [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageTimeoutW")] public static extern IntPtr SendMsgText(IntPtr h, uint msg, UIntPtr w, string l, uint flags, uint timeout, out UIntPtr result);
@@ -128,6 +132,24 @@ function Check([string]$name, [bool]$ok, [string]$detail = '') {
     $script:results.Add($line)
     Write-Host $line
 }
+function Click-At([int]$X, [int]$Y) {
+    [void][W]::SetCursorPos($X, $Y)
+    Start-Sleep -Milliseconds 120
+    [W]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero) # LEFTDOWN
+    [W]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero) # LEFTUP
+}
+function Press-Key([byte]$Key) {
+    [W]::keybd_event($Key, 0, 0, [UIntPtr]::Zero)
+    [W]::keybd_event($Key, 0, 2, [UIntPtr]::Zero)
+}
+function Wait-Until([scriptblock]$Condition, [int]$TimeoutMs = 3000) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        if (& $Condition) { return $true }
+        Start-Sleep -Milliseconds 100
+    } while ($clock.ElapsedMilliseconds -lt $TimeoutMs)
+    return $false
+}
 function Finish([int]$code) {
     try { if ($script:explorerItem) { $script:explorerItem.Quit() } } catch { }
     # 兜底：任何退出路径都不留测试 Explorer 窗口（历史坑：URL 前缀没剥导致每轮遗留）
@@ -175,6 +197,7 @@ while ((Get-Date) -lt $deadline -and -not $explorerItem) {
 }
 Check 'Explorer 已打开目标目录' ($null -ne $explorerItem) $target
 if (-not $explorerItem) { Finish 1 }
+$targetExplorerHwnd = [IntPtr][long]$explorerItem.HWND
 
 # ---------- 3. 弹出对话框（独立 STA 宿主） ----------
 $resultFile = Join-Path $env:TEMP 'ctrlg-mvptest\host_result.txt'
@@ -200,13 +223,28 @@ while ((Get-Date) -lt $deadline -and $dialog -eq [IntPtr]::Zero) {
 }
 Check '对话框已出现且签名识别' ($dialog -ne [IntPtr]::Zero) "pid=$($hostProc.Id)"
 if ($dialog -eq [IntPtr]::Zero) { Finish 1 }
-# 确保对话框前台（触发 CtrlG 的前台事件；真实使用中对话框天然前台）
-if ([W]::GetForegroundWindow() -ne $dialog) { [void][W]::SetForegroundWindow($dialog) }
+# 确保对话框前台（触发 CtrlG 的前台事件；真实使用中对话框天然前台）。
+# 脚本自身不是当前输入进程时 SetForegroundWindow 会被系统拒绝，用 AttachThreadInput 接管输入后再拉。
+# 非交互运行（无用户输入）时系统拒绝程序化抢前台。先发一次假 Alt 键松开骗过前台锁再切换。
+$deadline = (Get-Date).AddSeconds(4)
+while ([W]::GetForegroundWindow() -ne $dialog -and (Get-Date) -lt $deadline) {
+    [W]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 20
+    if (-not [W]::SetForegroundWindow($dialog)) { [void][W]::BringWindowToTop($dialog) }
+    Start-Sleep -Milliseconds 150
+}
+$fg = [W]::GetForegroundWindow()
+Check '测试对话框已在前台' ($fg -eq $dialog) ("foreground=" + $fg)
+if ($fg -ne $dialog) { Finish 1 }
 Start-Sleep -Milliseconds 400
 
 # ---------- 4. 模拟用户把文件名改成 报价-终稿.xlsx ----------
 $userFile = '报价-终稿.xlsx'
 if ($Mode -ne 'open') {
+    # 真实点击文件名框，建立「正在编辑文件名」的键盘焦点。
+    $editRect = New-Object RECT
+    [void][W]::GetWindowRect($edit, [ref]$editRect)
+    Click-At ([int](($editRect.L + $editRect.R) / 2)) ([int](($editRect.T + $editRect.B) / 2))
     $wrote = [W]::WriteText($edit, $userFile)
     [void][W]::NotifyEditChange($edit)
     Check '模拟用户改文件名' $wrote "edit 文本=$([W]::ReadText($edit))"
@@ -246,10 +284,7 @@ $pr = New-Object RECT
 [void][W]::GetWindowRect($popup, [ref]$pr)
 $cx = [int](($pr.L + $pr.R) / 2)
 $cy = [int]($pr.T + $idx * $rowH + $rowH / 2 + 1)
-[void][W]::SetCursorPos($cx, $cy)
-Start-Sleep -Milliseconds 120
-[W]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero) # LEFTDOWN
-[W]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero) # LEFTUP
+Click-At $cx $cy
 
 # ---------- 7. 验证跳转结果 ----------
 function Read-Address([IntPtr]$hwnd) {
@@ -291,12 +326,20 @@ if ($Mode -ne 'open') {
 
 # 跳转后浮层保留（用户语义：对话框活着，列表就一直显示）
 Start-Sleep -Milliseconds 400
-$keptVisible = $false
-[void][W]::EnumWindows({ param($h, $l) if ([W]::Class($h) -eq 'CtrlGListWnd' -and [W]::IsWindowVisible($h)) { $script:keptVisible = $true }; return $true }, [IntPtr]::Zero)
-Check '跳转后浮层保留' $keptVisible
+Check '跳转后浮层保留' ([W]::IsWindowVisible($popup))
 # 点击浮层会把激活沿 owner 链转移走（历史坑）：jump 尾部拉回，点完可直接继续打字
 $fgH = [W]::GetForegroundWindow()
-Check '跳转后对话框保持前台' ($fgH -eq $dialog)
+Check '跳转后对话框保持前台' ($fgH -eq $dialog) "前台类名: $([W]::Class($fgH))"
+if ($Mode -ne 'open') {
+    $typed = $false
+    if ($fgH -eq $dialog -and $nameKept) {
+        Press-Key 0x24 # Home
+        Press-Key 0x37 # 7
+        $typed = Wait-Until { [W]::ReadText($edit) -ceq "7$userFile" }
+    }
+    Check '点选目录后可直接输入文件名' $typed "框内: '$([W]::ReadText($edit))'"
+    if ($typed) { $userFile = "7$userFile" }
+}
 
 # 原地再点当前目录项（回归「不去重当前目录 + 原地短路」：零写入零副作用）
 Start-Sleep -Milliseconds 300
@@ -312,15 +355,12 @@ $idx3 = -1
 for ($i = 0; $i -lt $items3.Count; $i++) {
     if ("$($items3[$i])".TrimEnd('\') -ieq $target.TrimEnd('\')) { $idx3 = $i; break }
 }
-if ($idx3 -ge 0 -and $rowH3 -gt 0) {
+if ($idx3 -ge 0 -and $rowH3 -gt 0 -and [W]::IsWindowVisible($popup)) {
     $pr3 = New-Object RECT
     [void][W]::GetWindowRect($popup, [ref]$pr3)
     $cx3 = [int](($pr3.L + $pr3.R) / 2)
     $cy3 = [int]($pr3.T + $idx3 * $rowH3 + $rowH3 / 2 + 1)
-    [void][W]::SetCursorPos($cx3, $cy3)
-    Start-Sleep -Milliseconds 120
-    [W]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
-    [W]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+    Click-At $cx3 $cy3
     Start-Sleep -Milliseconds 800
     $addrStill = Read-Address $dialog
     $boxStill = if ($Mode -ne 'open') { [W]::ReadText($edit) } else { '' }
@@ -335,6 +375,43 @@ if ($idx3 -ge 0 -and $rowH3 -gt 0) {
 $after = Get-ChildItem $target -ErrorAction SilentlyContinue | ForEach-Object Name
 $noSubmit = (($after -join '|') -eq 'keep.txt')
 Check '目标目录无新文件（未被误提交）' $noSubmit ($after -join '|')
+
+# ---------- 8a. 切到已打开的 Explorer，在同一个窗口换目录 ----------
+if ($Mode -ne 'open') {
+    [void][W]::SetForegroundWindow($targetExplorerHwnd)
+    $foregroundReached = Wait-Until { [W]::GetForegroundWindow() -eq $targetExplorerHwnd }
+    Check '已打开的资源管理器窗口切到前台' $foregroundReached "窗口=$targetExplorerHwnd，前台=$([W]::GetForegroundWindow())"
+    $existingUrl = "$($explorerItem.LocationURL)"
+    $atOriginalPath = $existingUrl -ieq $targetUrl
+    Check '已打开的资源管理器窗口仍在原目录' $atOriginalPath $existingUrl
+    if (-not ($foregroundReached -and $atOriginalPath)) { Finish 1 }
+    Check '切到已打开的资源管理器时浮层收起' (Wait-Until { -not [W]::IsWindowVisible($popup) })
+
+    $scratchUrl = 'file:///' + ($scratch -replace '\\', '/')
+    try {
+        $explorerItem.Navigate($scratch)
+        $sameWindow = Wait-Until {
+            [IntPtr][long]$explorerItem.HWND -eq $targetExplorerHwnd -and
+            [W]::GetForegroundWindow() -eq $targetExplorerHwnd -and
+            "$($explorerItem.LocationURL)" -ieq $scratchUrl
+        } 5000
+    } catch {
+        Check '资源管理器在同一窗口到达新目录' $false $_.Exception.Message
+        Finish 1
+    }
+    Check '资源管理器在同一窗口到达新目录' $sameWindow
+    if (-not $sameWindow) { Finish 1 }
+
+    [void][W]::SetForegroundWindow($dialog)
+    $arrived = Wait-Until { "$(Read-Address $dialog)".TrimEnd('\') -ieq $scratch.TrimEnd('\') } 4000
+    Check '切回另存为后自动到达同一窗口的新目录' $arrived "读到: '$(Read-Address $dialog)'"
+    $keptName = Wait-Until { [W]::ReadText($edit) -ceq $userFile }
+    Check '同窗导航自动跳转后文件名保留' $keptName "框内: '$([W]::ReadText($edit))'"
+    $resumed = Wait-Until {
+        [W]::GetForegroundWindow() -eq $dialog -and [W]::IsWindowVisible($dialog) -and [W]::IsWindowVisible($popup)
+    }
+    Check '同窗导航自动跳转后对话框仍打开，浮层重显' $resumed
+}
 
 # ---------- 8b. 重聚焦自动跳转（用户决策）----------
 # 切走到 Explorer 并打开另一目录，切回对话框 → 应自动跳到该位置，无需点列表
@@ -354,7 +431,10 @@ if ($expHwnd -eq [IntPtr]::Zero) {
 } else {
     # 切到 Explorer（此刻 CtrlG 收浮层），再切回对话框 → 触发自动跳转
     [void][W]::SetForegroundWindow($expHwnd)
-    Start-Sleep -Milliseconds 900
+    $hiddenOnSwitch = Wait-Until {
+        [W]::GetForegroundWindow() -eq $expHwnd -and -not [W]::IsWindowVisible($popup)
+    }
+    Check '切到资源管理器时浮层收起' $hiddenOnSwitch
     [void][W]::SetForegroundWindow($dialog)
     $autoArrived = $false; $addrAuto = ''
     $deadline = (Get-Date).AddSeconds(4)
@@ -410,8 +490,13 @@ Check '宿主收到 Cancel（未触发保存）' $hostCancel ($hostLine.Trim())
 
 # ---------- 10. 空态：关掉测试开的 Explorer 窗口，再弹一次对话框 ----------
 try { $explorerItem.Quit() } catch { }
+Close-ExplorerAt $target
 Close-ExplorerAt $autoDir
-Start-Sleep -Milliseconds 800
+Close-ExplorerAt $scratch
+$testWindowsClosed = Wait-Until {
+    -not [W]::IsWindow($targetExplorerHwnd) -and -not [W]::IsWindow($expHwnd)
+}
+Check '本轮打开的资源管理器窗口已关闭' $testWindowsClosed
 $hostProc2 = Start-Process powershell -ArgumentList '-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $PSScriptRoot 'dialog_host.ps1'), '-Mode', $Mode -PassThru -WindowStyle Hidden
 $dialog2 = [IntPtr]::Zero
 $deadline = (Get-Date).AddSeconds(15)
@@ -436,8 +521,9 @@ if ($dialog2 -ne [IntPtr]::Zero) {
     # 本机无其他 Explorer 窗口时应为空态（一行提示，点击无操作）
     $logNow2 = Get-Content $ctrlgLog -Raw -Encoding UTF8
     $delta2 = if ($logNow2.Length -gt $logBefore.Length) { $logNow2.Substring($logBefore.Length) } else { $logNow2 }
-    if ($delta2 -match '弹出 0 项') {
-        Check '空态一行显示（无目录时浮层不消失）' $emptyVisible "日志: 弹出 0 项"
+    $lastPopup = ($delta2 -split "`n" | Where-Object { $_ -match '\[弹出\]' } | Select-Object -Last 1)
+    if ($lastPopup -match '\[弹出\]\s*0 项') {
+        Check '空态一行显示（无目录时浮层不消失）' $emptyVisible '日志: 弹出 0 项'
     } else {
         Write-Host 'NOTE  空态判据跳过（本机还开着其他 Explorer 窗口，列表非空）'
     }

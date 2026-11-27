@@ -6,6 +6,10 @@ edition = "2021"
 [build-dependencies]
 embed-manifest = "1.5.1"
 
+[dependencies]
+roxmltree = "0.21"
+tempfile = "3"
+
 [dependencies.windows]
 version = "0.59"
 features = [

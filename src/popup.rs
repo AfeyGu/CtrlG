@@ -179,8 +179,10 @@ pub unsafe fn ensure(app: &mut crate::App) {
 unsafe fn install_hooks(p: &mut Popup) {
     // 收起只由两件事驱动：Esc（低级键盘钩子吞掉）与前台切换（on_foreground → FocusLost）。
     // 不装低级鼠标钩子：点对话框内部不算「外面」，浮层只要对话框在前台就一直显示（用户决策）。
-    p.llk = SetWindowsHookExW(WH_KEYBOARD_LL, Some(ll_kbd), None, 0).ok();
-    p.follow = {
+    if p.llk.is_none() {
+        p.llk = SetWindowsHookExW(WH_KEYBOARD_LL, Some(ll_kbd), None, 0).ok();
+    }
+    if p.follow.is_none() {
         let h = SetWinEventHook(
             EVENT_OBJECT_LOCATIONCHANGE,
             EVENT_OBJECT_LOCATIONCHANGE,
@@ -190,12 +192,10 @@ unsafe fn install_hooks(p: &mut Popup) {
             p.tid,
             WINEVENT_OUTOFCONTEXT,
         );
-        if h.0 as isize == 0 {
-            None
-        } else {
-            Some(h)
+        if h.0 as isize != 0 {
+            p.follow = Some(h);
         }
-    };
+    }
 }
 
 pub unsafe fn show(app: &mut crate::App, dialog: isize, pid: u32, tid: u32, items: Vec<String>) {
@@ -203,6 +203,11 @@ pub unsafe fn show(app: &mut crate::App, dialog: isize, pid: u32, tid: u32, item
     let n = items.len();
     let lv = {
         let Some(p) = app.popup.as_mut() else { return };
+        if p.pid != pid || p.tid != tid {
+            if let Some(h) = p.follow.take() {
+                let _ = UnhookWinEvent(h);
+            }
+        }
         p.dialog = dialog;
         p.pid = pid;
         p.tid = tid;
@@ -265,39 +270,8 @@ unsafe fn fill_items(lv: HWND, items: &[String]) {
     }
 }
 
-/// 会话存活期间的列表刷新（跳转后/重聚焦前调用）：
-/// 可见时立即重填并按行数重定位；已被用户收起时只备好数据，不复活。
-pub unsafe fn refresh_items(app: &mut crate::App, items: Vec<String>) {
-    let (lv, visible, n, dialog_h) = {
-        let Some(p) = app.popup.as_mut() else { return };
-        let n = items.len();
-        p.items = items;
-        fill_items(p.lv, &p.items);
-        (p.lv, p.visible, n, p.dialog)
-    };
-    if !visible {
-        return;
-    }
-    let mut rc = RECT::default();
-    rc.left = LVIR_BOUNDS as i32;
-    SendMessageW(lv, LVM_GETITEMRECT, Some(WPARAM(0)), Some(LPARAM(&mut rc as *mut _ as isize)));
-    let row_h = (rc.bottom - rc.top).max(18);
-    let dpi = GetDpiForWindow(HWND(dialog_h as *mut _)).max(96);
-    let scale = dpi as f32 / 96.0;
-    let w = ((480.0 * scale).round() as i32).clamp((420.0 * scale) as i32, (640.0 * scale) as i32);
-    let h = (n as i32).min(MAX_VISIBLE_ROWS).max(1) * row_h + 8;
-    SendMessageW(
-        lv,
-        LVM_SETCOLUMNWIDTH,
-        Some(WPARAM(0)),
-        Some(LPARAM((w - GetSystemMetrics(SM_CXVSCROLL) - 8) as isize)),
-    );
-    let phwnd = app.popup.as_ref().map(|p| p.hwnd).unwrap_or_default();
-    let _ = SetWindowPos(lv, Some(phwnd), 0, 0, w, h, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER);
-    place(app, Some((w, h)));
-}
-
 pub unsafe fn hide(app: &mut crate::App, reason: HideReason) {
+    crate::cancel_directory_query(app);
     {
         let Some(p) = app.popup.as_mut() else { return };
         if p.visible {

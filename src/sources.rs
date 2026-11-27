@@ -1,7 +1,6 @@
-//! L1 取路径层（最小版）：IShellWindows 枚举 Explorer 打开的目录，
-//! 前台激活顺序近似 MRU，绝对目录过滤 + 去重 + 排除对话框当前目录。
-//! 只覆盖 Explorer 源（DESIGN.md 5.2 的多源平权在 MVP 只交 Explorer 这一个源）。
+//! L1 取路径层：枚举 Explorer 目录，与 Directory Opus 候选按窗口激活顺序合并。
 
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
 use windows::core::{Interface, PCWSTR, PWSTR, GUID};
@@ -20,10 +19,17 @@ const CLSID_SHELL_WINDOWS: GUID = GUID::from_values(
     [0xA4, 0x42, 0x00, 0xA0, 0xC9, 0x0A, 0x8F, 0x39],
 );
 
-/// 返回按 MRU 排序、去重后的目录列表（用户决策：不排除对话框当前目录，
-/// 点当前所在目录为原地幂等跳转，无副作用）。
-pub unsafe fn collect(mru: &HashMap<isize, u64>) -> Vec<String> {
-    let mut out: Vec<(String, u64)> = Vec::new();
+pub struct Directory {
+    pub hwnd: isize,
+    pub path: String,
+}
+
+pub fn is_explorer_class(class: &str) -> bool {
+    matches!(class, "CabinetWClass" | "ExploreWClass")
+}
+
+pub unsafe fn collect_explorer() -> Vec<Directory> {
+    let mut out = Vec::new();
     let Ok(sw) = CoCreateInstance::<_, IShellWindows>(&CLSID_SHELL_WINDOWS, None, CLSCTX_ALL) else {
         crate::log::log("降级", "IShellWindows 创建失败");
         return Vec::new();
@@ -49,8 +55,7 @@ pub unsafe fn collect(mru: &HashMap<isize, u64>) -> Vec<String> {
             continue;
         }
         let hwnd = HWND(hv as *mut _);
-        let cls = class_of(hwnd);
-        if cls != "CabinetWClass" && cls != "ExploreWClass" {
+        if !is_explorer_class(&class_of(hwnd)) {
             continue;
         }
         let Ok(url) = bw.LocationURL() else { continue };
@@ -59,29 +64,35 @@ pub unsafe fn collect(mru: &HashMap<isize, u64>) -> Vec<String> {
             continue;
         }
         let Some(path) = url_to_path(&urls) else { continue };
-        if !is_abs_path(&path) {
-            continue;
+        if is_usable_directory(&path) {
+            out.push(Directory { hwnd: hv, path });
         }
-        let mut pw: Vec<u16> = path.encode_utf16().collect();
-        pw.push(0);
-        if !PathIsDirectoryW(PCWSTR::from_raw(pw.as_ptr())).as_bool() {
-            continue;
-        }
-        let order = mru.get(&hv).copied().unwrap_or(0);
-        out.push((path, order));
     }
-    // 激活序号大的在前；稳定排序保证同序号按枚举序
-    out.sort_by(|a, b| b.1.cmp(&a.1));
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut result = Vec::new();
-    for (p, _) in out {
-        let k = norm(&p);
-        if !seen.insert(k) {
-            continue;
-        }
-        result.push(p);
+    out
+}
+
+pub fn is_usable_directory(path: &str) -> bool {
+    if !is_abs_path(path) {
+        return false;
     }
-    result
+    let wide: Vec<u16> = path.encode_utf16().chain([0]).collect();
+    unsafe { PathIsDirectoryW(PCWSTR::from_raw(wide.as_ptr())).as_bool() }
+}
+
+/// 合并列表前按最近获焦的窗口单独定位自动跳转目标，避免来源失败时误用列表首项。
+pub fn sort_and_dedup(
+    mut directories: Vec<Directory>,
+    mru: &HashMap<isize, u64>,
+    latest: Option<isize>,
+) -> (Vec<String>, Option<String>) {
+    let automatic = latest.filter(|hwnd| mru.contains_key(hwnd)).and_then(|hwnd| {
+        directories.iter().find(|dir| dir.hwnd == hwnd).map(|dir| dir.path.clone())
+    });
+    // 稳定排序，同序号的目录保持枚举顺序。
+    directories.sort_by_key(|dir| Reverse(mru.get(&dir.hwnd).copied().unwrap_or(0)));
+    let mut seen = HashSet::new();
+    let list = directories.into_iter().map(|dir| dir.path).filter(|path| seen.insert(norm(path))).collect();
+    (list, automatic)
 }
 
 fn url_to_path(url: &str) -> Option<String> {

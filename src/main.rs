@@ -7,6 +7,7 @@
 
 mod dialog;
 mod log;
+mod opus;
 mod popup;
 mod sources;
 mod uia;
@@ -21,6 +22,7 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::HiDpi::{
@@ -44,6 +46,8 @@ use dialog::{DlgControls, ResolveOutcome};
 
 const WM_APP_TRAY: u32 = 0x8001;
 const TIMER_DETECT: usize = 1;
+const TIMER_FOREGROUND: usize = 2;
+const TIMER_DIRECTORIES: usize = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum HideReason {
@@ -57,6 +61,8 @@ pub struct Session {
     pub pid: u32,
     pub tid: u32,
     pub controls: DlgControls,
+    /// 会话内最近核实的实际前台。None 表示尚未看到对话框取得前台。
+    foreground: Option<HWND>,
 }
 
 struct Pending {
@@ -64,14 +70,24 @@ struct Pending {
     deadline: Instant,
 }
 
+struct DirectoryQuery {
+    dialog: HWND,
+    resume: bool,
+    started_at: u32,
+    opus: Option<opus::Query>,
+}
+
 pub struct App {
     pub host: HWND,
     pub uia: Option<windows::Win32::UI::Accessibility::IUIAutomation>,
     pub seq: u64,
     pub mru: HashMap<isize, u64>,
+    last_manager: Option<isize>,
     pub closed: HashSet<isize>,
     pub session: Option<Session>,
     pub(crate) pending: Option<Pending>,
+    directory_query: Option<DirectoryQuery>,
+    directory_revision: u64,
     pub popup: Option<popup::Popup>,
     pub busy: bool,
     /// 跳转进行期间用户切到了别的进程（同进程 owner 焦点抖动不算），
@@ -97,8 +113,11 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             LRESULT(0)
         }
         WM_TIMER => {
-            if wp.0 == TIMER_DETECT {
-                tick_detect();
+            match wp.0 {
+                TIMER_DETECT => tick_detect(),
+                TIMER_FOREGROUND => tick_session_foreground(),
+                TIMER_DIRECTORIES => tick_directory_query(),
+                _ => {}
             }
             LRESULT(0)
         }
@@ -137,10 +156,10 @@ unsafe extern "system" fn on_foreground(
     idobj: i32,
     _idchild: i32,
     _tid: u32,
-    _t: u32,
+    event_time: u32,
 ) {
     if idobj == 0 {
-        handle_foreground(hwnd);
+        handle_foreground(hwnd, Some(event_time));
     }
 }
 
@@ -172,49 +191,76 @@ unsafe extern "system" fn on_destroy(
         if s.hwnd == h {
             crate::popup::hide(app, HideReason::DialogGone);
             app.session = None;
+            let _ = KillTimer(Some(app.host), TIMER_FOREGROUND);
             log::log("隐藏", "对话框销毁，会话结束");
         }
     }
 }
 
-unsafe fn handle_foreground(hwnd: HWND) {
+unsafe fn tick_session_foreground() {
+    let app = app();
+    let Some(s) = &app.session else { return };
+    let hwnd = GetForegroundWindow();
+    if s.foreground.is_none() && hwnd.0 as isize != s.hwnd {
+        return;
+    }
+    if s.foreground != Some(hwnd) {
+        handle_foreground(hwnd, None);
+    }
+}
+
+unsafe fn handle_foreground(hwnd: HWND, event_time: Option<u32>) {
     if hwnd.is_invalid() || hwnd.0 as isize == 0 {
         return;
     }
     let app = app();
-    if hwnd == app.host {
+    // 点击浮层时系统可能短暂报告浮层获得前台，仍是同一轮对话框交互。
+    if hwnd == app.host || app.popup.as_ref().is_some_and(|p| hwnd == p.hwnd) {
         return;
     }
     let h = hwnd.0 as isize;
-    // 非本会话对话框成为前台：真·别的进程才算「用户切走」（用于跳转收尾的重显判定；
-    // 宿主 owner 的焦点抖动与对话框同 pid，不算）
-    if app.session.as_ref().map(|s| s.hwnd == h).unwrap_or(false) {
-        app.away = false;
-    } else if let Some(s) = app.session.as_ref() {
-        let mut fpid = 0u32;
-        let _ = GetWindowThreadProcessId(hwnd, Some(&mut fpid));
-        if fpid != 0 && fpid != s.pid {
-            app.away = true;
-        }
-    }
+    let is_foreground = GetForegroundWindow() == hwnd;
     let name = dialog::class_of(hwnd);
-    // Explorer 前台激活：记录 MRU 序
-    if name == "CabinetWClass" || name == "ExploreWClass" {
+    // 两个文件管理器共用同一套激活顺序。事件延迟时也保留这次激活。
+    if sources::is_explorer_class(&name) || name == opus::LISTER_CLASS {
         app.seq += 1;
         app.mru.insert(h, app.seq);
+        app.last_manager = Some(h);
     }
-    // 检测中的对话框失去了前台：撤销检测
-    if let Some(p) = &app.pending {
-        if p.hwnd != h {
-            app.pending = None;
-            let _ = KillTimer(Some(app.host), TIMER_DETECT);
+    let current_dialog = app.session.as_ref().is_some_and(|s| s.hwnd == h);
+    // 用户很快切回时，仍丢弃离开前的查询。早于本次查询的延迟事件不影响它。
+    let left_during_query = app.directory_query.as_ref().is_some_and(|query| {
+        query.dialog != hwnd && event_time.is_some_and(|time| time.wrapping_sub(query.started_at) < (1 << 31))
+    });
+    if !current_dialog && (is_foreground || left_during_query) {
+        cancel_directory_query(app);
+    }
+    // 已服务的对话框只按实际前台改变浮层状态。新对话框仍由激活事件触发识别。
+    if is_foreground {
+        if let Some(p) = &app.pending {
+            if p.hwnd != h {
+                app.pending = None;
+                let _ = KillTimer(Some(app.host), TIMER_DETECT);
+            }
         }
-    }
-    // 浮层可见而前台已离开对话框：先收浮层（不标记 closed，重聚焦可再弹）
-    if let Some(s) = &app.session {
-        if let Some(p) = &app.popup {
-            if p.visible && s.hwnd != h {
-                crate::popup::hide(app, HideReason::FocusLost);
+        if let Some(s) = &mut app.session {
+            if current_dialog || s.foreground.is_some() {
+                s.foreground = Some(hwnd);
+            }
+            if current_dialog {
+                app.away = false;
+            } else {
+                let mut switched_away = true;
+                if app.busy {
+                    let mut pid = 0;
+                    let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+                    // 跳转期间忽略宿主 owner 的焦点抖动。
+                    switched_away = pid != 0 && pid != s.pid;
+                    app.away |= switched_away;
+                }
+                if switched_away && app.popup.as_ref().is_some_and(|p| p.visible) {
+                    popup::hide(app, HideReason::FocusLost);
+                }
             }
         }
     }
@@ -230,38 +276,11 @@ unsafe fn handle_foreground(hwnd: HWND) {
     if app.closed.contains(&h) {
         return;
     }
-    // 会话已服务同一对话框：浮层被收起过就重新取列表再弹（对话框活着列表就活着）
-    let resume = if app.session.as_ref().map(|s| s.hwnd == h).unwrap_or(false) {
-        let visible = app.popup.as_ref().map(|p| p.visible).unwrap_or(false);
-        if !visible {
-            app.session.as_ref().map(|s| (s.pid, s.tid, s.controls.clone()))
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-    if app.session.as_ref().map(|s| s.hwnd == h).unwrap_or(false) {
-        if let Some((pid, tid, fc)) = resume {
-            let uia = app.uia.clone().unwrap();
-            let mru = app.mru.clone();
-            let cur = dialog::read_current_dir(&uia, &fc.toolbars);
-            let dirs = match &cur {
-                Some(_) => sources::collect(&mru),
-                None => Vec::new(),
-            };
-            // 重聚焦自动跳转（用户决策）：切走期间 Explorer 到达的最新位置直接应用，
-            // 不再要求手动点列表。队列首项是实时枚举的最近交互位置（非缓存）。
-            let auto_target = match (dirs.first(), &cur) {
-                (Some(t), Some(c)) if dialog::norm(t) != dialog::norm(c) => Some(t.clone()),
-                _ => None,
-            };
-            if let Some(t) = auto_target {
-                drop(uia);
-                jump_and_refresh(h, &t, true);
-            } else {
-                popup::show(app, h, pid, tid, dirs);
-            }
+    // 会话已服务同一对话框：切回且浮层已收起时重新取列表。
+    if current_dialog {
+        let visible = app.popup.as_ref().is_some_and(|p| p.visible);
+        if is_foreground && !visible && app.directory_query.is_none() {
+            request_directories(hwnd, true);
         }
         return;
     }
@@ -340,32 +359,103 @@ unsafe fn serve_dialog(hwnd: HWND, c: DlgControls) {
         app.closed.insert(h);
         return;
     };
-    // 取目录列表（不排除当前目录：点当前所在目录为原地幂等跳转；空列表空态显示）
-    let mru = app.mru.clone();
-    let dirs = sources::collect(&mru);
-    if dirs.is_empty() {
-        log::log("无目录", &format!("hwnd={} 当前在 {}，空态显示", dialog::hwnd_str(h), current));
-    }
+    cancel_directory_query(app);
     // 旧会话让位
     if let Some(old) = &app.session {
         if old.hwnd != h {
             app.closed.insert(old.hwnd);
         }
     }
-    app.session = Some(Session { hwnd: h, pid, tid, controls: c });
+    app.session = Some(Session {
+        hwnd: h,
+        pid,
+        tid,
+        controls: c,
+        foreground: (GetForegroundWindow() == hwnd).then_some(hwnd),
+    });
+    // 已打开的文件管理器窗口可能获得前台而未收到 WinEvent。会话存续时低频核对。
+    let _ = SetTimer(Some(app.host), TIMER_FOREGROUND, 200, None);
     log::log("识别", &format!("hwnd={} pid={} 当前目录 {}", dialog::hwnd_str(h), pid, current));
-    popup::show(app, h, pid, tid, dirs);
+    request_directories(hwnd, false);
+}
+
+// ---------- 取目录并显示 ----------
+
+unsafe fn request_directories(dialog: HWND, resume: bool) {
+    let app = app();
+    cancel_directory_query(app);
+    let revision = app.directory_revision;
+    let started_at = GetTickCount();
+    // Opus 缺席时只取 Explorer 候选，但同样走前台核对，避免查询期间切走仍弹浮层。
+    let opus = opus::Query::start();
+    if SetTimer(Some(app.host), TIMER_DIRECTORIES, 20, None) != 0 {
+        app.directory_query = Some(DirectoryQuery { dialog, resume, started_at, opus });
+    } else {
+        show_directories(dialog, resume, revision, Vec::new());
+    }
+}
+
+unsafe fn cancel_directory_query(app: &mut App) {
+    app.directory_revision = app.directory_revision.wrapping_add(1);
+    if app.directory_query.take().is_some() {
+        let _ = KillTimer(Some(app.host), TIMER_DIRECTORIES);
+    }
+}
+
+unsafe fn tick_directory_query() {
+    let app = app();
+    let Some(query) = &mut app.directory_query else { return };
+    let ready = match &mut query.opus {
+        Some(opus) => opus.poll(),
+        None => Some(Vec::new()),
+    };
+    let Some(dirs) = ready else { return };
+    let (dialog, resume, revision) = (query.dialog, query.resume, app.directory_revision);
+    app.directory_query = None;
+    let _ = KillTimer(Some(app.host), TIMER_DIRECTORIES);
+    show_directories(dialog, resume, revision, dirs);
+}
+
+unsafe fn show_directories(
+    hwnd: HWND,
+    resume: bool,
+    revision: u64,
+    mut dirs: Vec<sources::Directory>,
+) {
+    let h = hwnd.0 as isize;
+    let (pid, tid, toolbars, uia) = {
+        let state = app();
+        let Some(session) = state.session.as_ref().filter(|s| s.hwnd == h) else { return };
+        let Some(uia) = state.uia.clone() else { return };
+        (session.pid, session.tid, session.controls.toolbars.clone(), uia)
+    };
+    let current = dialog::read_current_dir(&uia, &toolbars);
+    if current.is_some() {
+        dirs.splice(..0, sources::collect_explorer());
+    } else {
+        dirs.clear();
+    }
+    // UIA 和 Shell COM 可能让消息先被处理。此处确认查询期间没有切走或发起新一轮。
+    let state = app();
+    if state.directory_revision != revision {
+        return;
+    }
+    let (list, automatic) = sources::sort_and_dedup(dirs, &state.mru, state.last_manager);
+    if resume {
+        if let (Some(target), Some(current)) = (automatic, current) {
+            if dialog::norm(&target) != dialog::norm(&current) {
+                jump_and_refresh(h, &target, true);
+                return;
+            }
+        }
+    }
+    if list.is_empty() {
+        log::log("无目录", &format!("hwnd={}，空态显示", dialog::hwnd_str(h)));
+    }
+    popup::show(state, h, pid, tid, list);
 }
 
 // ---------- 点击跳转 ----------
-
-/// 取当前会话的候选目录列表（读不回地址 = 空列表 → 空态显示；不排除当前目录，用户决策）。
-unsafe fn collect_for(controls: &DlgControls) -> Vec<String> {
-    let Some(uia) = app().uia.clone() else { return Vec::new() };
-    let Some(_current) = dialog::read_current_dir(&uia, &controls.toolbars) else { return Vec::new() };
-    let mru = app().mru.clone();
-    sources::collect(&mru)
-}
 
 pub unsafe fn on_item_click(idx: usize) {
     let app = app();
@@ -381,6 +471,7 @@ pub unsafe fn on_item_click(idx: usize) {
         }
         (path.clone(), p.dialog)
     };
+    cancel_directory_query(app);
     jump_and_refresh(dlg, &path, false);
 }
 
@@ -402,8 +493,8 @@ unsafe fn jump_and_refresh(dlg: isize, path: &str, auto: bool) {
     // 跳转期间 away 置位表示用户真切去了别的进程
     app.away = false;
     app.busy = true;
-    let out = dialog::jump(&uia, HWND(dlg as *mut _), &controls, path);
-    app.busy = false;
+    let dialog_hwnd = HWND(dlg as *mut _);
+    let out = dialog::jump(&uia, dialog_hwnd, &controls, path);
     match &out {
         dialog::JumpOutcome::Success => {
             let tag = if auto { "自动成功" } else { "成功" };
@@ -423,20 +514,20 @@ unsafe fn jump_and_refresh(dlg: isize, path: &str, auto: bool) {
             log::log("疑似成功", &format!("hwnd={} 跳转中对话框已关闭", dialog::hwnd_str(dlg)));
         }
     }
-    // 会话延续：对话框还活着 → 刷新列表；用户没切走（away=false）则浮层常驻重显
-    // （用户语义：对话框活着列表就活着；owner 焦点抖动由 away 按 pid 排除）
-    if IsWindow(Some(HWND(dlg as *mut _))).as_bool() {
-        let dirs = match dialog::resolve(HWND(dlg as *mut _)) {
-            ResolveOutcome::FileDialog(fc) => collect_for(&fc),
-            _ => Vec::new(),
-        };
-        let (pid, tid) = app.session.as_ref().map(|s| (s.pid, s.tid)).unwrap_or((0, 0));
-        if app.away {
-            popup::refresh_items(app, dirs);
-        } else {
-            popup::show(app, dlg, pid, tid, dirs);
-        }
-        app.away = false;
+    // 打开型对话框导航后可能重建控件，保存新句柄供下一次切回和点选使用。
+    let state = crate::app();
+    let controls = IsWindow(Some(dialog_hwnd)).as_bool().then(|| dialog::resolve(dialog_hwnd));
+    state.away = false;
+    state.busy = false;
+    let Some(session) = state.session.as_mut().filter(|s| s.hwnd == dlg) else { return };
+    let Some(controls) = controls else { return };
+    match controls {
+        ResolveOutcome::FileDialog(controls) => session.controls = controls,
+        _ => return,
+    }
+    // 跳转期间用户切去别的进程：不重取列表、不重显浮层，切回时 resume 分支自己触发。
+    if GetForegroundWindow() == dialog_hwnd {
+        request_directories(dialog_hwnd, false);
     }
 }
 
@@ -536,9 +627,12 @@ fn main() {
             uia,
             seq: 0,
             mru: HashMap::new(),
+            last_manager: None,
             closed: HashSet::new(),
             session: None,
             pending: None,
+            directory_query: None,
+            directory_revision: 0,
             popup: None,
             busy: false,
             away: false,
@@ -587,7 +681,7 @@ fn main() {
         // 启动即扫当前前台（对话框先于本程序出现的情况）
         let fg = GetForegroundWindow();
         if !fg.is_invalid() && fg.0 as isize != 0 {
-            handle_foreground(fg);
+            handle_foreground(fg, None);
         }
 
         // 主循环

@@ -1,9 +1,10 @@
-# CtrlG 一键验证：编译 + 单测 + 三模式验收
+﻿# CtrlG 一键验证：编译 + 单测 + 三模式验收
 # 用法：powershell -NoProfile -ExecutionPolicy Bypass -File tools\verify.ps1 [-Exe <ctrlg.exe>]
 # 踩坑问题全部固化为用例（对照表见 .agents/notes/2026-11-27-mvp开发踩坑与裁决.md 第 12 节）：
 #   单测：CLSID 激活 / Shell 项 QI IWebBrowserApp / 已知文件夹显示名反查 / 地址解析
 #   验收：save(另存为主链路) / open(控件树重建) / savekf(已知文件夹) +
-#         浮层保留·对话框前台·原地再点·Esc 两段（全模式附加断言）
+#         浮层保留·对话框前台·原地再点·Esc 两段（全模式附加断言）+
+#         Opus（源目录进列表·换目录切回自动跳转；Opus 未运行则跳过）
 param([string]$Exe = '')
 # 不用 $ErrorActionPreference='Stop'：cargo 的编译进度走 stderr，会被 PS 包装成 ErrorRecord
 # 导致脚本静默终止；一律以 $LASTEXITCODE 判定成败。
@@ -26,9 +27,13 @@ foreach ($m in 'save', 'open', 'savekf') {
     powershell -NoProfile -ExecutionPolicy Bypass -File tests\acceptance_test.ps1 -Mode $m -ExePath $Exe
     if ($LASTEXITCODE -ne 0) { $fails++ }
 }
+Write-Host '-- acceptance Opus（Directory Opus 源）'
+powershell -NoProfile -ExecutionPolicy Bypass -File tests\opus_acceptance.ps1 -ExePath $Exe
+if ($LASTEXITCODE -eq 2) { Write-Host 'NOTE  Opus 验收跳过（未安装或未运行）' -ForegroundColor Yellow }
+elseif ($LASTEXITCODE -ne 0) { $fails++ }
 if ($fails -gt 0) {
     Write-Host "==== 验证失败：$fails 个模式未通过 ====" -ForegroundColor Red
     exit 1
 }
-Write-Host '==== 全部通过：编译 + 单测 + 三模式验收 ====' -ForegroundColor Green
+Write-Host '==== 全部通过：编译 + 单测 + 三模式验收 + Opus 验收 ====' -ForegroundColor Green
 exit 0
