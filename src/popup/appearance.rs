@@ -5,23 +5,22 @@ use std::sync::OnceLock;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateFontW, DeleteObject, DrawFocusRect, DrawTextW, EndPaint, EnumFontFamiliesExW,
-    FillRect, GetDC, GetStockObject, GetSysColor, Polyline, ReleaseDC, RestoreDC, RoundRect,
-    SaveDC, SelectObject, SetBkMode, SetDCBrushColor, SetDCPenColor, SetTextColor,
-    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_WINDOW,
-    COLOR_WINDOWTEXT, DC_BRUSH, DC_PEN, DEFAULT_CHARSET, DEFAULT_PITCH, DRAW_TEXT_FORMAT,
-    DT_END_ELLIPSIS, DT_NOPREFIX, DT_PATH_ELLIPSIS, DT_SINGLELINE, DT_VCENTER, HBRUSH, HDC, HFONT,
-    HGDIOBJ, HOLLOW_BRUSH, LOGFONTW, NULL_PEN, OUT_DEFAULT_PRECIS, PAINTSTRUCT, TEXTMETRICW,
-    TRANSPARENT,
+    BeginPaint, CreateFontW, DeleteObject, DrawTextW, EndPaint, EnumFontFamiliesExW, FillRect,
+    GetDC, GetStockObject, GetSysColor, Polyline, ReleaseDC, RestoreDC, SaveDC, SelectObject,
+    SetBkMode, SetDCBrushColor, SetDCPenColor, SetTextColor, CLEARTYPE_QUALITY,
+    CLIP_DEFAULT_PRECIS, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_WINDOW, COLOR_WINDOWTEXT,
+    DC_BRUSH, DC_PEN, DEFAULT_CHARSET, DEFAULT_PITCH, DRAW_TEXT_FORMAT, DT_END_ELLIPSIS,
+    DT_NOPREFIX, DT_PATH_ELLIPSIS, DT_SINGLELINE, DT_VCENTER, HBRUSH, HDC, HFONT, HGDIOBJ,
+    LOGFONTW, OUT_DEFAULT_PRECIS, PAINTSTRUCT, TEXTMETRICW, TRANSPARENT,
 };
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
-use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_FOCUS, ODS_SELECTED};
+use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_SELECTED};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, SystemParametersInfoW, SPI_GETHIGHCONTRAST,
 };
 
-pub(super) const INSET: i32 = 4;
+pub(super) const INSET: i32 = 0;
 pub(super) const ROW_HEIGHT: i32 = 36;
 pub(super) const PANEL_RADIUS: i32 = 8;
 
@@ -34,7 +33,6 @@ pub(super) struct Palette {
     pub surface: COLORREF,
     title: COLORREF,
     detail: COLORREF,
-    outline: COLORREF,
     hover: COLORREF,
     selected: COLORREF,
     contrast_text: Option<COLORREF>,
@@ -60,7 +58,6 @@ impl Palette {
                 surface: COLORREF(GetSysColor(COLOR_WINDOW)),
                 title: text,
                 detail: text,
-                outline: text,
                 hover: highlight,
                 selected: highlight,
                 contrast_text: Some(COLORREF(GetSysColor(COLOR_HIGHLIGHTTEXT))),
@@ -81,17 +78,16 @@ impl Palette {
         )
         .is_ok()
             && light == 0;
-        let [surface, title, detail, outline, hover, selected] = if dark {
-            [0x1c1c20, 0xf1f1f5, 0xb2b7c5, 0x41434d, 0x2a2c35, 0x323d53]
+        let [surface, title, detail, hover, selected] = if dark {
+            [0x1c1c20, 0xf1f1f5, 0xb2b7c5, 0x2a2c35, 0x323d53]
         } else {
-            [0xf6f6f8, 0x1f2027, 0x515b6d, 0xd5d8e0, 0xeceef4, 0xe0e8f7]
+            [0xf6f6f8, 0x1f2027, 0x515b6d, 0xeceef4, 0xe0e8f7]
         }
         .map(colorref);
         Self {
             surface,
             title,
             detail,
-            outline,
             hover,
             selected,
             contrast_text: None,
@@ -139,11 +135,6 @@ impl Appearance {
         let mut bounds = RECT::default();
         let _ = GetClientRect(hwnd, &mut bounds);
         fill(dc, &bounds, self.colors.surface);
-        SelectObject(dc, GetStockObject(DC_PEN));
-        SelectObject(dc, GetStockObject(HOLLOW_BRUSH));
-        SetDCPenColor(dc, self.colors.outline);
-        let diameter = px(2 * PANEL_RADIUS, self.dpi);
-        let _ = RoundRect(dc, 0, 0, bounds.right, bounds.bottom, diameter, diameter);
         let _ = RestoreDC(dc, saved);
         let _ = EndPaint(hwnd, &paint);
     }
@@ -163,19 +154,7 @@ impl Appearance {
                 } else {
                     self.colors.hover
                 };
-                SelectObject(dc, GetStockObject(DC_BRUSH));
-                SelectObject(dc, GetStockObject(NULL_PEN));
-                SetDCBrushColor(dc, tint);
-                let diameter = px(2 * (PANEL_RADIUS - INSET), self.dpi);
-                let _ = RoundRect(
-                    dc,
-                    bounds.left,
-                    bounds.top,
-                    bounds.right,
-                    bounds.bottom,
-                    diameter,
-                    diameter,
-                );
+                fill(dc, &bounds, tint);
                 (
                     self.colors.contrast_text.unwrap_or(self.colors.title),
                     self.colors.contrast_text.unwrap_or(self.colors.detail),
@@ -235,9 +214,6 @@ impl Appearance {
                     text_bounds,
                     DT_PATH_ELLIPSIS,
                 );
-            }
-            if draw.itemState.0 & ODS_FOCUS.0 != 0 {
-                let _ = DrawFocusRect(dc, &bounds);
             }
         } else if self.paths.is_empty() {
             let text_bounds = RECT {

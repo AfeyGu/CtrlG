@@ -36,10 +36,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DispatchMessageW,
     GetCursorPos, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, IsWindow, KillTimer,
     LoadCursorW, LoadIconW, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassW,
-    SetForegroundWindow, SetTimer, TrackPopupMenu, TranslateMessage, EVENT_OBJECT_DESTROY,
-    EVENT_SYSTEM_FOREGROUND, HICON, IDC_ARROW, IDI_APPLICATION, MF_STRING, MSG, PM_REMOVE,
-    TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_STYLE, WINEVENT_OUTOFCONTEXT, WM_NULL,
-    WM_QUIT, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WNDPROC, WS_OVERLAPPED,
+    SetForegroundWindow, SetTimer, TrackPopupMenu, TranslateMessage, CS_DROPSHADOW,
+    EVENT_OBJECT_DESTROY, EVENT_SYSTEM_FOREGROUND, HICON, IDC_ARROW, IDI_APPLICATION, MF_STRING,
+    MSG, PM_REMOVE, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_STYLE,
+    WINEVENT_OUTOFCONTEXT, WM_NULL, WM_QUIT, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW,
+    WNDCLASS_STYLES, WNDPROC, WS_OVERLAPPED,
 };
 
 use dialog::{DlgControls, ResolveOutcome};
@@ -652,10 +653,10 @@ pub unsafe fn pump() {
     }
 }
 
-unsafe fn register_class(name: &[u16], proc: WNDPROC) -> u16 {
+unsafe fn register_class(name: &[u16], proc: WNDPROC, style: WNDCLASS_STYLES) -> u16 {
     let inst = GetModuleHandleW(None).unwrap_or_default();
     let wc = WNDCLASSW {
-        style: Default::default(),
+        style,
         lpfnWndProc: proc,
         cbClsExtra: 0,
         cbWndExtra: 0,
@@ -682,8 +683,9 @@ fn main() {
         // 注册窗口类：宿主 + 浮层（宽字符串须带 NUL 终止符）
         let host_name: Vec<u16> = "CtrlGHostWnd".encode_utf16().chain([0]).collect();
         let popup_name: Vec<u16> = popup::POPUP_CLASS.encode_utf16().chain([0]).collect();
-        register_class(&host_name, Some(host_proc));
-        register_class(&popup_name, Some(popup::popup_proc));
+        register_class(&host_name, Some(host_proc), Default::default());
+        // 浮层没有边框，用系统投影把它和桌面分开。
+        register_class(&popup_name, Some(popup::popup_proc), CS_DROPSHADOW);
 
         let inst = GetModuleHandleW(None).unwrap_or_default();
         let host = CreateWindowExW(
