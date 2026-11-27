@@ -13,6 +13,8 @@
 | 旧式（`GetOpenFileName` / `GetSaveFileName`） | `#32770`，无 `SHELLDLL_DefView` | 不识别（未 spike） | [legacy-comdlg32.md](legacy-comdlg32.md) |
 | 自绘（Qt `DontUseNativeDialog`、Swing、Adobe 系等） | 无系统文件对话框 | 不适配（硬边界，见档案） | [custom-drawn.md](custom-drawn.md) |
 
+跨类型的手段阶梯（读目录/写跳转能到哪一级、什么时候必须放弃）见 [techniques.md](techniques.md)。
+
 识别代码只有一处：`src/dialog.rs::resolve`（判据逐句对照 Pane `FolderJumpPolicy.h`，歧义一律不接管）。
 非文件对话框的 `#32770`（消息框、属性表等）在 40ms 重试期到 2s 上限后记「未识别」放弃，不弹浮层。
 
