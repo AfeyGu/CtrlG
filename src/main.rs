@@ -48,7 +48,6 @@ const TIMER_DETECT: usize = 1;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum HideReason {
     Esc,
-    Outside,
     FocusLost,
     DialogGone,
 }
@@ -233,7 +232,7 @@ unsafe fn handle_foreground(hwnd: HWND) {
             let uia = app.uia.clone().unwrap();
             let mru = app.mru.clone();
             let dirs = match dialog::read_current_dir(&uia, &fc.toolbars) {
-                Some(cur) => sources::collect(&mru, Some(&cur)),
+                Some(_) => sources::collect(&mru),
                 None => Vec::new(),
             };
             popup::show(app, h, pid, tid, dirs);
@@ -315,9 +314,9 @@ unsafe fn serve_dialog(hwnd: HWND, c: DlgControls) {
         app.closed.insert(h);
         return;
     };
-    // 取目录列表（排除对话框当前目录；空列表照常弹浮层，显示空态一行）
+    // 取目录列表（不排除当前目录：点当前所在目录为原地幂等跳转；空列表空态显示）
     let mru = app.mru.clone();
-    let dirs = sources::collect(&mru, Some(&current));
+    let dirs = sources::collect(&mru);
     if dirs.is_empty() {
         log::log("无目录", &format!("hwnd={} 当前在 {}，空态显示", dialog::hwnd_str(h), current));
     }
@@ -334,12 +333,12 @@ unsafe fn serve_dialog(hwnd: HWND, c: DlgControls) {
 
 // ---------- 点击跳转 ----------
 
-/// 取当前会话的候选目录列表（读回失败 = 空列表 → 空态显示）。
+/// 取当前会话的候选目录列表（读不回地址 = 空列表 → 空态显示；不排除当前目录，用户决策）。
 unsafe fn collect_for(controls: &DlgControls) -> Vec<String> {
     let Some(uia) = app().uia.clone() else { return Vec::new() };
-    let Some(current) = dialog::read_current_dir(&uia, &controls.toolbars) else { return Vec::new() };
+    let Some(_current) = dialog::read_current_dir(&uia, &controls.toolbars) else { return Vec::new() };
     let mru = app().mru.clone();
-    sources::collect(&mru, Some(&current))
+    sources::collect(&mru)
 }
 
 pub unsafe fn on_item_click(idx: usize) {

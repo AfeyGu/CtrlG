@@ -22,10 +22,10 @@ use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, EVENT_OBJECT_LOCATIONCHANGE, GetCursorPos,
-    GetSystemMetrics, GetWindowRect, IsIconic, KBDLLHOOKSTRUCT, MSLLHOOKSTRUCT,
+    GetSystemMetrics, GetWindowRect, IsIconic, KBDLLHOOKSTRUCT,
     SendMessageW, SetWindowsHookExW, SetWindowPos, ShowWindow, UnhookWindowsHookEx, WH_KEYBOARD_LL,
-    WH_MOUSE_LL, WINDOW_STYLE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_NCLBUTTONDOWN, WM_NOTIFY,
-    WM_RBUTTONDOWN, WM_SETFONT, WM_SYSKEYDOWN, WINEVENT_OUTOFCONTEXT, WS_CHILD, WS_EX_NOACTIVATE,
+    WINDOW_STYLE, WM_KEYDOWN, WM_NOTIFY,
+    WM_SETFONT, WM_SYSKEYDOWN, WINEVENT_OUTOFCONTEXT, WS_CHILD, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOMOVE, SWP_NOZORDER,
     SM_CXVSCROLL, SWP_NOACTIVATE, SWP_NOSIZE, SWP_SHOWWINDOW,
 };
@@ -45,7 +45,6 @@ pub struct Popup {
     pub pid: u32,
     pub tid: u32,
     follow: Option<HWINEVENTHOOK>,
-    llm: Option<windows::Win32::UI::WindowsAndMessaging::HHOOK>,
     llk: Option<windows::Win32::UI::WindowsAndMessaging::HHOOK>,
     pub visible: bool,
 }
@@ -172,14 +171,14 @@ pub unsafe fn ensure(app: &mut crate::App) {
         pid: 0,
         tid: 0,
         follow: None,
-        llm: None,
         llk: None,
         visible: false,
     });
 }
 
 unsafe fn install_hooks(p: &mut Popup) {
-    p.llm = SetWindowsHookExW(WH_MOUSE_LL, Some(ll_mouse), None, 0).ok();
+    // 收起只由两件事驱动：Esc（低级键盘钩子吞掉）与前台切换（on_foreground → FocusLost）。
+    // 不装低级鼠标钩子：点对话框内部不算「外面」，浮层只要对话框在前台就一直显示（用户决策）。
     p.llk = SetWindowsHookExW(WH_KEYBOARD_LL, Some(ll_kbd), None, 0).ok();
     p.follow = {
         let h = SetWinEventHook(
@@ -308,9 +307,6 @@ pub unsafe fn hide(app: &mut crate::App, reason: HideReason) {
         if let Some(h) = p.follow.take() {
             let _ = UnhookWinEvent(h);
         }
-        if let Some(h) = p.llm.take() {
-            let _ = UnhookWindowsHookEx(h);
-        }
         if let Some(h) = p.llk.take() {
             let _ = UnhookWindowsHookEx(h);
         }
@@ -390,28 +386,6 @@ unsafe extern "system" fn on_loc(
     } else {
         place(app, None);
     }
-}
-
-unsafe extern "system" fn ll_mouse(ncode: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    if ncode == 0 {
-        let msg = wp.0 as u32;
-        if msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_NCLBUTTONDOWN {
-            let m = &*(lp.0 as *const MSLLHOOKSTRUCT);
-            let app = app();
-            if let Some(p) = app.popup.as_ref() {
-                if p.visible {
-                    let mut r = RECT::default();
-                    let _ = GetWindowRect(p.hwnd, &mut r);
-                    let inside =
-                        m.pt.x >= r.left && m.pt.x < r.right && m.pt.y >= r.top && m.pt.y < r.bottom;
-                    if !inside {
-                        crate::popup::hide(app, HideReason::Outside);
-                    }
-                }
-            }
-        }
-    }
-    CallNextHookEx(None, ncode, wp, lp)
 }
 
 unsafe extern "system" fn ll_kbd(ncode: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {

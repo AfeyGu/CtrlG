@@ -199,6 +199,13 @@ pub unsafe fn jump(
     if !IsWindow(Some(dialog)).as_bool() || !IsWindowEnabled(dialog).as_bool() {
         return JumpOutcome::SendFail("对话框不可用".into());
     }
+    // 原地短路：目标 == 对话框当前目录时不做任何写入（用户决策：列表不去重当前目录，
+    // 点当前所在目录视为幂等成功）
+    if let Some(cur) = read_current_dir(uia, &c.toolbars) {
+        if norm(&cur) == norm(target) {
+            return JumpOutcome::Success;
+        }
+    }
     let Some(original) = get_text(c.edit) else {
         return JumpOutcome::SendFail("读原文件名失败".into());
     };

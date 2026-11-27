@@ -20,8 +20,9 @@ const CLSID_SHELL_WINDOWS: GUID = GUID::from_values(
     [0xA4, 0x42, 0x00, 0xA0, 0xC9, 0x0A, 0x8F, 0x39],
 );
 
-/// 返回按 MRU 排序、去重、排除 exclude 后的目录列表。
-pub unsafe fn collect(mru: &HashMap<isize, u64>, exclude: Option<&str>) -> Vec<String> {
+/// 返回按 MRU 排序、去重后的目录列表（用户决策：不排除对话框当前目录，
+/// 点当前所在目录为原地幂等跳转，无副作用）。
+pub unsafe fn collect(mru: &HashMap<isize, u64>) -> Vec<String> {
     let mut out: Vec<(String, u64)> = Vec::new();
     let Ok(sw) = CoCreateInstance::<_, IShellWindows>(&CLSID_SHELL_WINDOWS, None, CLSCTX_ALL) else {
         crate::log::log("降级", "IShellWindows 创建失败");
@@ -75,13 +76,8 @@ pub unsafe fn collect(mru: &HashMap<isize, u64>, exclude: Option<&str>) -> Vec<S
     let mut result = Vec::new();
     for (p, _) in out {
         let k = norm(&p);
-        if !seen.insert(k.clone()) {
+        if !seen.insert(k) {
             continue;
-        }
-        if let Some(e) = exclude {
-            if norm(e) == k {
-                continue;
-            }
         }
         result.push(p);
     }
