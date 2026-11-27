@@ -1,4 +1,4 @@
-//! L1 取路径层：枚举 Explorer 目录，与 Directory Opus 候选按窗口激活顺序合并。
+//! L1 取路径层：枚举 Explorer 目录并按窗口激活顺序合并各来源。
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
@@ -22,8 +22,7 @@ const CLSID_SHELL_WINDOWS: GUID = GUID::from_values(
 pub struct Directory {
     pub hwnd: isize,
     pub path: String,
-    /// 该目录是否是所在窗口「当前激活」的那一个：Explorer 恒为 true（窗口只报当前目录），
-    /// Opus 只有源栏当前可见的标签为 true。列表里窗口内排第一，也是自动跳转的唯一候选。
+    /// 窗口当前操作的目录。双栏管理器取源栏的活动标签，用于置顶和切回时自动跳转。
     pub active: bool,
 }
 

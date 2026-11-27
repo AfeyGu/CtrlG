@@ -1,10 +1,10 @@
 # CtrlG
 
 Windows 常驻小工具：文件「打开 / 另存为」对话框出现时，自动在对话框下方吸附一个
-「当前资源管理器打开的目录」浮层，点击某项即把对话框切到该目录。
+文件管理器目录浮层，点击某项即把对话框切到该目录。
 设计全貌见 `docs/DESIGN.md`（v1 方案），本仓库当前是**最小原型（MVP）**。
 
-日常用法两种：点浮层里的目录直接跳；或切到资源管理器找到目标文件夹，**切回对话框自动跳过去**（无需再点）。
+点浮层里的目录即可跳转。也可以在文件管理器里找到目标文件夹，再切回同一个对话框自动跳转。
 
 开发进度与接手入口见 [PRD.md](PRD.md)。相关资料见 [整体设计](docs/DESIGN.md) · [对话框类型档案](docs/dialogs/_index.md) · [Pane 调研](docs/pane-notes.md) · [界面方案](docs/UI.md)。
 
@@ -18,12 +18,12 @@ cargo run
 - 双击 `target\release\ctrlg.exe` 即常驻托盘（Windows 子系统，无控制台窗口；托盘图标右键 → 退出）。
   日志：`%LOCALAPPDATA%\CtrlG\ctrlg.log`（开发时 `cargo run` 从终端启动，stderr 同步输出）。
 - 前台事件触发浮层。跳转走 `WM_SETTEXT → CBN_EDITCHANGE → WM_COMMAND(IDOK)`，读回地址栏校验落点，再恢复用户输入的文件名。
-- 目录来自 Windows 文件资源管理器，按窗口激活顺序排序。资源管理器中打开的当前目录也会列出。目录为空时显示一行提示。
+- Windows 文件资源管理器、Directory Opus 和 Total Commander 的目录按窗口激活顺序合并去重。Total Commander 的后台标签需登记一次导出命令。目录为空时显示一行提示。 [Total Commander 设置](docs/total-commander.md#启用后台标签)
 - 跳转后和点击对话框内部时，列表继续显示。切到其他窗口或按 Esc 时收起，切回时重显。列表收起后再按 Esc，由文件对话框处理。
 
 ## 验收
 
-一键全跑（编译 + 单测 + 三模式验收，改动后必跑）：
+一键验证包含编译、单测、三种对话框模式和文件管理器专项验收。
 
 ```
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\verify.ps1

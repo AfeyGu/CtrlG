@@ -10,6 +10,7 @@ mod log;
 mod opus;
 mod popup;
 mod sources;
+mod total_commander;
 mod uia;
 
 use std::collections::{HashMap, HashSet};
@@ -75,6 +76,8 @@ struct DirectoryQuery {
     resume: bool,
     started_at: u32,
     opus: Option<opus::Query>,
+    total_commander: std::vec::IntoIter<HWND>,
+    directories: Vec<sources::Directory>,
 }
 
 pub struct App {
@@ -221,8 +224,10 @@ unsafe fn handle_foreground(hwnd: HWND, event_time: Option<u32>) {
     let h = hwnd.0 as isize;
     let is_foreground = GetForegroundWindow() == hwnd;
     let name = dialog::class_of(hwnd);
-    // 两个文件管理器共用同一套激活顺序。事件延迟时也保留这次激活。
-    if sources::is_explorer_class(&name) || name == opus::LISTER_CLASS {
+    // 文件管理器共用同一套激活顺序。事件延迟时也保留这次激活。
+    if sources::is_explorer_class(&name)
+        || matches!(name.as_str(), opus::LISTER_CLASS | total_commander::WINDOW_CLASS)
+    {
         app.seq += 1;
         app.mru.insert(h, app.seq);
         app.last_manager = Some(h);
@@ -386,10 +391,16 @@ unsafe fn request_directories(dialog: HWND, resume: bool) {
     cancel_directory_query(app);
     let revision = app.directory_revision;
     let started_at = GetTickCount();
-    // Opus 缺席时只取 Explorer 候选，但同样走前台核对，避免查询期间切走仍弹浮层。
     let opus = opus::Query::start();
     if SetTimer(Some(app.host), TIMER_DIRECTORIES, 20, None) != 0 {
-        app.directory_query = Some(DirectoryQuery { dialog, resume, started_at, opus });
+        app.directory_query = Some(DirectoryQuery {
+            dialog,
+            resume,
+            started_at,
+            opus,
+            total_commander: total_commander::windows().into_iter(),
+            directories: Vec::new(),
+        });
     } else {
         show_directories(dialog, resume, revision, Vec::new());
     }
@@ -405,15 +416,22 @@ unsafe fn cancel_directory_query(app: &mut App) {
 unsafe fn tick_directory_query() {
     let app = app();
     let Some(query) = &mut app.directory_query else { return };
-    let ready = match &mut query.opus {
-        Some(opus) => opus.poll(),
-        None => Some(Vec::new()),
-    };
-    let Some(dirs) = ready else { return };
-    let (dialog, resume, revision) = (query.dialog, query.resume, app.directory_revision);
-    app.directory_query = None;
+    if let Some(dirs) = query.opus.as_mut().and_then(|opus| opus.poll()) {
+        query.directories.splice(..0, dirs);
+        query.opus = None;
+    }
+    if let Some(hwnd) = query.total_commander.next() {
+        // 每轮处理一个 TC 窗口，留出消息循环处理切走和关闭事件的机会。
+        query.directories.extend(total_commander::collect(hwnd));
+        return;
+    }
+    if query.opus.is_some() {
+        return;
+    }
+    let Some(query) = app.directory_query.take() else { return };
+    let revision = app.directory_revision;
     let _ = KillTimer(Some(app.host), TIMER_DIRECTORIES);
-    show_directories(dialog, resume, revision, dirs);
+    show_directories(query.dialog, query.resume, revision, query.directories);
 }
 
 unsafe fn show_directories(
