@@ -19,6 +19,7 @@ if (-not $TotalCommanderPath) {
 
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 . (Join-Path $PSScriptRoot 'win32_helpers.ps1')
+[void][W]::SetProcessDPIAware()
 Add-Type -TypeDefinition @'
 using System;
 using System.Text;
@@ -121,6 +122,14 @@ function Read-Filename([IntPtr]$Window) {
 function Read-Log {
     if (Test-Path $logPath) { Get-Content -LiteralPath $logPath -Encoding UTF8 }
 }
+function Require-ExportTargets([int]$After, [string]$Action) {
+    $exports = @(Read-Log | Select-Object -Skip $After | ForEach-Object {
+        if ($_ -match '\[TC 标签导出\] hwnd=(0x[0-9A-F]+)$') { $Matches[1] }
+    })
+    $registered = '0x{0:X}' -f $tcWindow.ToInt64()
+    $unregistered = '0x{0:X}' -f $otherWindow.ToInt64()
+    Require (($exports -contains $registered) -and ($exports -notcontains $unregistered)) "$Action 只向已登记的测试窗口发送导出命令"
+}
 function Start-WithTestEnv([string]$Program, [string[]]$Arguments) {
     $savedTemp = $env:TEMP; $savedTmp = $env:TMP; $savedAppData = $env:LOCALAPPDATA
     try {
@@ -194,6 +203,20 @@ try {
     Require (@($items -ieq $shared).Count -eq 1) '两栏重复目录只显示一次'
     Require (($items -icontains $fallback) -and ($items -inotcontains $fallbackTab)) '另一窗口缺少导出命令时提供当前栏目录'
     Require ((Read-Filename $dialog) -eq '报价.xlsx') '首次打开保留预填文件名'
+    Require-ExportTargets 0 '首次打开时'
+
+    $popup = Wait-For { [TcTest]::FindWindow($ctrlg.Id, 'CtrlGListWnd', '') } '目录浮层窗口'
+    $popupLog = Read-Log | Where-Object { $_ -match '\[弹出\]' } | Select-Object -Last 1
+    if ($popupLog -notmatch '，行高 (\d+)') { throw '读取浮层行高失败' }
+    $rowHeight = [int]$Matches[1]
+    $rect = New-Object RECT
+    if (-not [W]::GetWindowRect($popup, [ref]$rect)) { throw '读取浮层位置失败' }
+    $after = @(Read-Log).Count
+    Click-At ([int](($rect.L + $rect.R) / 2)) ([int]($rect.T + $rowHeight / 2 + 1))
+    $items = @(Folder-List $after)
+    $manual = Read-Log | Select-Object -Skip $after | Where-Object { $_ -match '\[成功\]' } | Select-Object -Last 1
+    Require ($manual -and $manual.TrimEnd('\').EndsWith($left, [StringComparison]::OrdinalIgnoreCase)) '点选 TC 目录后成功跳转并刷新列表'
+    Require-ExportTargets $after '点选刷新时'
 
     $after = @(Read-Log).Count
     Activate $otherWindow

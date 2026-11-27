@@ -46,12 +46,6 @@ function Check([string]$name, [bool]$ok, [string]$detail = '') {
     $script:results.Add($line)
     Write-Host $line
 }
-function Click-At([int]$X, [int]$Y) {
-    [void][W]::SetCursorPos($X, $Y)
-    Start-Sleep -Milliseconds 120
-    [W]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero) # LEFTDOWN
-    [W]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero) # LEFTUP
-}
 function Press-Key([byte]$Key) {
     [W]::keybd_event($Key, 0, 0, [UIntPtr]::Zero)
     [W]::keybd_event($Key, 0, 2, [UIntPtr]::Zero)

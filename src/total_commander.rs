@@ -1,14 +1,19 @@
 //! Total Commander 读取层。用窗口消息读取两栏当前目录，并通过已登记的命令导出后台标签。
 
+use std::os::windows::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, WPARAM};
 use windows::Win32::Globalization::{MultiByteToWideChar, CP_ACP, MB_ERR_INVALID_CHARS};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
+use windows::Win32::System::WindowsProgramming::GetPrivateProfileStringW;
 use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, IsChild, IsWindowVisible, SendMessageTimeoutW, SMTO_ABORTIFHUNG, SMTO_BLOCK,
-    SMTO_ERRORONEXIT, WM_COPYDATA, WM_GETTEXT, WM_USER,
+    EnumWindows, GetWindowThreadProcessId, IsChild, IsWindowVisible, SendMessageTimeoutW,
+    SMTO_ABORTIFHUNG, SMTO_BLOCK, SMTO_ERRORONEXIT, WM_COPYDATA, WM_GETTEXT, WM_USER,
 };
 
 use crate::dialog::class_of;
@@ -52,8 +57,8 @@ pub unsafe fn collect(hwnd: HWND) -> Vec<Directory> {
     let source_is_known = matches!(active_panel, 1 | 2);
     let source = window.current_path(source_side);
     let target = window.current_path(1 - source_side);
-    // 源栏停在压缩包等虚拟位置时，SAVETABS2 会弹错误对话框。
-    let tabs = if source_is_known && source.is_some() {
+    // 源栏停在虚拟位置时导出会弹错误，命令未登记时 TC 会播放提示音。
+    let tabs = if source_is_known && source.is_some() && export_is_configured(hwnd) {
         let exported = window.export_tabs();
         if exported.is_none() {
             crate::log::log("降级", "Total Commander 标签导出不可用，显示两栏当前目录");
@@ -86,6 +91,53 @@ pub unsafe fn collect(hwnd: HWND) -> Vec<Directory> {
         }));
     }
     dirs
+}
+
+fn usercmd_path(hwnd: HWND) -> Option<PathBuf> {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    if pid == 0 {
+        return None;
+    }
+    let pid = Pid::from_u32(pid);
+    let mut system = System::new();
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[pid]),
+        true,
+        ProcessRefreshKind::nothing().with_environ(UpdateKind::Always),
+    );
+    // 读取目标实例的实际配置位置，支持同一安装启动多个 /I 配置。
+    let ini = system.process(pid)?.environ().iter().find_map(|entry| {
+        let (key, value) = entry.to_str()?.split_once('=')?;
+        key.eq_ignore_ascii_case("COMMANDER_INI")
+            .then_some(Path::new(value))
+    })?;
+    ini.is_absolute().then(|| ini.with_file_name("usercmd.ini"))
+}
+
+fn export_is_configured(hwnd: HWND) -> bool {
+    let Some(usercmd) = usercmd_path(hwnd).filter(|path| path.is_file()) else {
+        return false;
+    };
+    let section: Vec<u16> = EXPORT_COMMAND.encode_utf16().chain([0]).collect();
+    let path: Vec<u16> = usercmd.as_os_str().encode_wide().chain([0]).collect();
+    let read_value = |key| {
+        let mut text = [0u16; 128];
+        let len = unsafe {
+            GetPrivateProfileStringW(
+                PCWSTR(section.as_ptr()),
+                key,
+                PCWSTR::null(),
+                Some(&mut text),
+                PCWSTR(path.as_ptr()),
+            )
+        };
+        String::from_utf16_lossy(&text[..len as usize])
+    };
+    read_value(w!("cmd"))
+        .trim()
+        .eq_ignore_ascii_case("SAVETABS2")
+        && read_value(w!("param")).trim() == r"%|TEMP|\%A"
 }
 
 struct Window {
@@ -144,8 +196,12 @@ impl Window {
             cbData: request.len() as u32,
             lpData: request.as_ptr() as *mut _,
         };
+        crate::log::log(
+            "TC 标签导出",
+            &format!("hwnd={}", crate::dialog::hwnd_str(self.hwnd.0 as isize)),
+        );
         self.send(self.hwnd, WM_COPYDATA, 0, &data as *const _ as isize)?;
-        // 命令未登记时 TC 同样返回 0。读到本轮生成的文件才算成功。
+        // TC 的消息返回值不表示导出成功，以本轮生成的文件为准。
         let bytes = std::fs::read(temp.path().join("tabs.tab")).ok()?;
         parse_tabs(&bytes)
     }

@@ -86,3 +86,10 @@ public class W {
   }
 }
 "@
+
+function Click-At([int]$X, [int]$Y) {
+    [void][W]::SetCursorPos($X, $Y)
+    Start-Sleep -Milliseconds 120
+    [W]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero) # LEFTDOWN
+    [W]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero) # LEFTUP
+}
