@@ -17,6 +17,9 @@ pub struct Rule {
     pub matcher: Matcher,
     #[serde(default)]
     pub targets: HashMap<String, TargetSpec>,
+    /// 跳转步骤，按顺序执行；未列出的步骤不执行（格式见 docs/adapters.md）
+    #[serde(default)]
+    pub steps: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -118,6 +121,13 @@ pub fn matches(rule: &Rule, class: &str, ctrls: &[Ctrl]) -> bool {
         }
     }
     rule.matcher.requires.iter().all(|atom| !find_all(ctrls, atom).is_empty())
+}
+
+/// 当前对话框架匹配到的那条内置规则。
+pub unsafe fn matched(dialog: HWND) -> Option<Rule> {
+    let ctrls = crate::dialog::ctrl_snapshot(dialog);
+    let class = crate::dialog::class_of(dialog);
+    builtin_rules().into_iter().find(|rule| matches(rule, &class, &ctrls))
 }
 
 /// 定位器解析：返回命中的子窗口（`all` 为 false 时只返回第一个）。
@@ -226,4 +236,105 @@ mod tests {
             .collect();
         assert_eq!(hits, vec![7]);
     }
+}
+
+/// 按规则步骤执行一次跳转。返回 `None` 表示该规则没有定义步骤（调用方走旧路径）。
+pub unsafe fn run(
+    uia: &windows::Win32::UI::Accessibility::IUIAutomation,
+    dialog: HWND,
+    c: &crate::dialog::DlgControls,
+    rule: &Rule,
+    target: &str,
+) -> Option<crate::dialog::JumpOutcome> {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::System::Threading::Sleep;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetDlgCtrlID, GetDlgItem, GetParent, IsWindow, SetForegroundWindow,
+    };
+
+    use crate::dialog::{self, JumpOutcome};
+
+    if rule.steps.is_empty() {
+        return None;
+    }
+    const WM_COMMAND: u32 = 0x0111;
+    const CBN_EDITCHANGE: usize = 5;
+    let mut folder = target.to_string();
+    if !folder.ends_with('\\') {
+        folder.push('\\');
+    }
+    let target_norm = dialog::norm(target);
+    let mut original: Option<String> = None;
+
+    for step in &rule.steps {
+        match step.as_str() {
+            "writeTargetPath" => {
+                let Some(text) = dialog::get_text(c.edit) else {
+                    return Some(JumpOutcome::SendFail("读原文件名失败".into()));
+                };
+                original = Some(text);
+                if !dialog::set_text(c.edit, &folder) {
+                    return Some(JumpOutcome::SendFail("写入文件名框失败(权限?)".into()));
+                }
+            }
+            "notifyEditChange" => {
+                if let Some(combo) = c.combo {
+                    let id = GetDlgCtrlID(combo);
+                    let gp = GetParent(combo).unwrap_or_default();
+                    let wp = WPARAM(((id as usize) & 0xFFFF) | (CBN_EDITCHANGE << 16));
+                    if dialog::send(gp, WM_COMMAND, wp, LPARAM(combo.0 as isize)).is_none() {
+                        return Some(JumpOutcome::SendFail("CBN_EDITCHANGE 发送失败".into()));
+                    }
+                }
+            }
+            "triggerSubmit" => {
+                let ok = if c.ok.0 as isize == 0 {
+                    GetDlgItem(Some(dialog), dialog::IDOK).unwrap_or_default()
+                } else {
+                    c.ok
+                };
+                let wp = WPARAM((dialog::IDOK as usize) & 0xFFFF);
+                if dialog::send(dialog, WM_COMMAND, wp, LPARAM(ok.0 as isize)).is_none() {
+                    return Some(JumpOutcome::SendFail("IDOK 发送失败".into()));
+                }
+            }
+            "awaitNavigation" => {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_millis(2000);
+                let mut navigated = false;
+                while std::time::Instant::now() < deadline {
+                    if !IsWindow(Some(dialog)).as_bool() {
+                        break;
+                    }
+                    if let Some(cur) = dialog::read_current_dir(uia, &c.toolbars) {
+                        if dialog::norm(&cur) == target_norm {
+                            navigated = true;
+                            break;
+                        }
+                    }
+                    crate::pump();
+                    Sleep(30);
+                }
+                if !navigated {
+                    return Some(if IsWindow(Some(dialog)).as_bool() {
+                        JumpOutcome::NotConsumed
+                    } else {
+                        JumpOutcome::DialogGone
+                    });
+                }
+            }
+            "restoreFilename" => {
+                if let Some(text) = original.clone() {
+                    if IsWindow(Some(dialog)).as_bool() {
+                        Sleep(200);
+                        if !dialog::set_text(c.edit, &text) {
+                            return Some(JumpOutcome::SendFail("恢复原文件名失败".into()));
+                        }
+                    }
+                }
+            }
+            other => crate::log::log("规则", &format!("未知步骤 {other}，跳过")),
+        }
+    }
+    let _ = SetForegroundWindow(dialog);
+    Some(JumpOutcome::Success)
 }

@@ -17,5 +17,6 @@
     ],
     "submit": { "kind": "win32", "class": "Button", "id": 1, "visible": true },
     "addressBar": { "kind": "win32", "class": "ToolbarWindow32", "id": 1001, "visible": true, "all": true }
-  }
+  },
+  "steps": ["writeTargetPath", "notifyEditChange", "triggerSubmit", "awaitNavigation", "restoreFilename"]
 }

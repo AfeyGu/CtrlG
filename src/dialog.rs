@@ -87,6 +87,20 @@ unsafe fn children_of(hwnd: HWND) -> Vec<CtrlInfo> {
     list
 }
 
+/// 控件树快照（给规则引擎用）。
+pub(crate) unsafe fn ctrl_snapshot(hwnd: HWND) -> Vec<crate::rules::Ctrl> {
+    children_of(hwnd)
+        .into_iter()
+        .map(|c| crate::rules::Ctrl {
+            hwnd: c.hwnd,
+            parent: c.parent,
+            class: c.cls,
+            id: c.id,
+            visible: c.vis,
+        })
+        .collect()
+}
+
 /// 规则引擎兜底：内置规则匹配成功时，用规则里的定位器解析控件。
 fn from_rules(hwnd: HWND, cs: &[CtrlInfo]) -> Option<DlgControls> {
     let ctrls: Vec<crate::rules::Ctrl> = cs
@@ -258,6 +272,13 @@ pub unsafe fn jump(
     if let Some(cur) = read_current_dir(uia, &c.toolbars) {
         if norm(&cur) == norm(target) {
             return JumpOutcome::Success;
+        }
+    }
+    // 规则引擎接管：内置规则定义了步骤时按规则执行（docs/adapters.md）
+    if let Some(rule) = crate::rules::matched(dialog) {
+        if let Some(out) = crate::rules::run(uia, dialog, c, &rule, target) {
+            crate::log::log("规则", &format!("{} 执行跳转 hwnd={:#x}", rule.id, dialog.0 as isize));
+            return out;
         }
     }
     let Some(original) = get_text(c.edit) else {
