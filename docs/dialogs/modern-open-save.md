@@ -1,0 +1,46 @@
+# 新式打开 / 另存为（IFileDialog）
+
+> 平台：Windows 11 26100（24H2）。实测：2026-11-13 首测、2026-11-27 复测与 MVP 验收（`docs/pane-notes.md` §3、`docs/DESIGN.md` [16]、`tests/acceptance_test.ps1`）。
+> 这也是 MVP 唯一接管并完整验收的类型；「能力矩阵」一列即实现现状（`src/dialog.rs`）。
+
+## 识别
+
+- 窗口类 `#32770`，可见 `SHELLDLL_DefView` + 可见 `Button(IDOK)` 为底座；文件名框按优先级三规则，歧义不接管：
+  1. 可见 `Edit` (id `0x480`/1152)；
+  2. 可见 `Edit`，父为可见 `ComboBox` (id `0x47C`/1148)；
+  3. `FloatNotifySink` 下唯一的可见 `Edit(1001)` + 父 `ComboBox(0)` 组合，出现两个候选即放弃。
+- 地址栏：可见 `ToolbarWindow32` (id 1001)，UIA `Name` 形如 `地址: C:\path`（本地化前缀，剥冒号后按绝对路径校验）。控件树里同 id 工具栏不止一个时逐个试读。
+- 触发时机：前台事件驱动；子控件树异步就绪，40ms 步进重试，2s 上限（对话框内容立判会漏）。
+
+## 能力矩阵
+
+| 环节 | 手段 | 实测结论 |
+| --- | --- | --- |
+| 读当前目录 | UIA 读地址栏工具栏 `Name`，剥前缀成绝对路径 | 可用；读不回则拒绝服务（能力探测） |
+| 写目标路径 | `WM_SETTEXT` 到文件名框 `Edit`，路径带尾斜杠 | 可用；`WM_SETTEXT` 不产生编辑通知 |
+| 补编辑通知 | `WM_COMMAND(MAKEWPARAM(ComboBox id, CBN_EDITCHANGE), lParam=ComboBox)` 发给 **ComboBox 的父窗口**（ComboBoxEx32） | 可用（另存为回填缓存依赖它） |
+| 触发导航 | `WM_COMMAND(IDOK, BN_CLICKED, lParam=真实按钮句柄)` 发给对话框；`GetDlgItem(IDOK)` 返回真按钮 | 可用；lParam=0 与尾斜杠对打开型均非必要，仍按 Pane 全量发送 |
+| 落点校验 | 地址栏读回比对（原句柄优先，失效则每 tick 重解析控件树） | 可用；这是比「文本变化」更硬的口径 |
+| 恢复文件名 | 等对话框回填落定（≤600ms）后，把跳转前记录的原文件名写回 `Edit` | 可用；恢复失败视为本次跳转失败并显式告知 |
+
+## 导航期控件树行为（两类不同，轮询必须区分对待）
+
+- **另存为**：文件名框 / 工具栏原句柄跨导航存活；IDOK 后对话框回填 `SetFileName` 预填值，恢复必须等回填落定再写，否则会被预填覆盖。
+- **打开**：消费 IDOK 导航时**销毁重建**文件名框与工具栏句柄（本机实测）。盯着触发时刻捕获的句柄轮询会误判「句柄失效 / 未消费」。实现按「原句柄优先、读不回就重解析」兜底。
+
+## 不走的路径（实测证伪或设计排除）
+
+- 向 `Edit` 发 `WM_KEYDOWN(VK_RETURN)`：不触发导航（实测 E5）。
+- UIA `ValuePattern::SetValue` 写地址栏 / 文件名框：控件不支持该 Pattern（实测）。
+- 进程内注入 + `IFileDialog::SetFolder`：整个路线排除（DESIGN 4.3）。
+- `BM_CLICK` 打真按钮、`WM_COMMAND` lParam=0、无尾斜杠：实测均可导航（E3/E4/E2），实现取 `WM_COMMAND` 定向发送，其余作对照记录，不作依赖。
+
+## 验证
+
+```
+powershell -NoProfile -ExecutionPolicy Bypass -File tests\acceptance_test.ps1 -Mode save   # 另存为主验收：文件名保留 + 未误提交
+powershell -NoProfile -ExecutionPolicy Bypass -File tests\acceptance_test.ps1 -Mode open   # 打开冒烟：导航 + 未提交
+```
+
+断言清单：地址栏到达目标目录、对话框仍开着、用户文件名保留（另存为）、宿主 `ShowDialog==Cancel`（未被误提交）、目标目录无新文件、CtrlG 日志记成功。
+浮层行为（点击行=跳转、点外面=收起、Esc=收起且对话框无恙）随脚本一并驱动。

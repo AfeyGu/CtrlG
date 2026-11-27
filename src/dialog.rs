@@ -1,0 +1,377 @@
+//! L3 归一化 + L4 执行层（最小版）：
+//! 识别：#32770 + 可见 SHELLDLL_DefView + 可见 IDOK + 文件名框三规则（判据照 Pane FolderJumpPolicy.h，零注入）。
+//! 跳转：WM_SETTEXT(带尾斜杠) → CBN_EDITCHANGE(发往 ComboBox 的父窗口) → WM_COMMAND(IDOK)
+//!       → 轮询「文件名框文本已变 && 视图就绪」→ 地址栏读回比对 → 恢复原文件名。
+//! 消息全部走 SendMessageTimeoutW(SMTO_ABORTIFHUNG|SMTO_BLOCK, 1.5s) 定向发送。
+
+use std::time::{Duration, Instant};
+
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumChildWindows, GetClassNameW, GetDlgCtrlID, GetDlgItem, GetParent, IsWindow, IsWindowVisible,
+    SendMessageTimeoutW, SMTO_ABORTIFHUNG, SMTO_BLOCK, WM_GETTEXT, WM_GETTEXTLENGTH, WM_SETTEXT,
+};
+use windows::Win32::UI::Shell::PathIsDirectoryW;
+
+use crate::{pump, uia};
+
+pub const IDOK: i32 = 1;
+const CBN_EDITCHANGE: u32 = 5;
+const WM_COMMAND: u32 = 0x0111;
+
+#[derive(Clone)]
+pub struct DlgControls {
+    pub defview: HWND,
+    pub ok: HWND,
+    pub edit: HWND,
+    /// 文件名框 Edit 的父 ComboBox（新式对话框存在；FloatNotifySink 规则下为 None）
+    pub combo: Option<HWND>,
+    /// ToolbarWindow32 (ID 1001) 候选，地址栏在其中
+    pub toolbars: Vec<HWND>,
+}
+
+pub enum ResolveOutcome {
+    /// 签名完整的文件对话框（可服务）
+    FileDialog(DlgControls),
+    /// 有 DefView+IDOK 但没有可唯一定位的文件名框（如选文件夹型，或文件名框歧义）——不接管
+    DialogNoFilename,
+    /// 不是本工具认识的对话框
+    NotDialog,
+}
+
+struct CtrlInfo {
+    hwnd: HWND,
+    parent: HWND,
+    cls: String,
+    id: i32,
+    vis: bool,
+}
+
+pub fn class_of(hwnd: HWND) -> String {
+    unsafe {
+        let mut buf = [0u16; 64];
+        let n = GetClassNameW(hwnd, &mut buf);
+        String::from_utf16_lossy(&buf[..n.max(0) as usize])
+    }
+}
+
+unsafe fn children_of(hwnd: HWND) -> Vec<CtrlInfo> {
+    unsafe extern "system" fn proc(h: HWND, lp: LPARAM) -> windows::Win32::Foundation::BOOL {
+        let list = &mut *(lp.0 as *mut Vec<CtrlInfo>);
+        let mut buf = [0u16; 64];
+        let n = GetClassNameW(h, &mut buf);
+        list.push(CtrlInfo {
+            hwnd: h,
+            parent: GetParent(h).unwrap_or_default(),
+            cls: String::from_utf16_lossy(&buf[..n.max(0) as usize]),
+            id: GetDlgCtrlID(h),
+            vis: IsWindowVisible(h).as_bool(),
+        });
+        windows::Win32::Foundation::BOOL(1)
+    }
+    let mut list: Vec<CtrlInfo> = Vec::new();
+    let lp = LPARAM(&mut list as *mut Vec<CtrlInfo> as isize);
+    let cb: unsafe extern "system" fn(HWND, LPARAM) -> windows::Win32::Foundation::BOOL = proc;
+    let _ = EnumChildWindows(Some(hwnd), Some(cb), lp);
+    list
+}
+
+/// 文件对话框识别（Pane FolderJumpPolicy.h 三条文件名框规则的逐句移植，歧义不接管）。
+pub fn resolve(hwnd: HWND) -> ResolveOutcome {
+    unsafe {
+        if class_of(hwnd) != "#32770" {
+            return ResolveOutcome::NotDialog;
+        }
+        let cs = children_of(hwnd);
+        let shell = cs.iter().any(|c| c.vis && c.cls == "SHELLDLL_DefView");
+        let accept = cs.iter().any(|c| c.vis && c.cls == "Button" && c.id == IDOK);
+        if !shell || !accept {
+            return ResolveOutcome::NotDialog;
+        }
+        // 规则一：可见 Edit (id 0x480)
+        let mut edit: Option<HWND> = None;
+        for c in &cs {
+            if c.vis && c.cls == "Edit" && c.id == 0x480 {
+                edit = Some(c.hwnd);
+                break;
+            }
+        }
+        // 规则二：可见 Edit，父为可见 ComboBox (id 0x47c)
+        if edit.is_none() {
+            'outer: for c in &cs {
+                if c.vis && c.cls == "Edit" {
+                    for p in &cs {
+                        if p.vis && p.hwnd == c.parent && p.cls == "ComboBox" && p.id == 0x47c {
+                            edit = Some(c.hwnd);
+                            break 'outer;
+                        }
+                    }
+                }
+            }
+        }
+        // 规则三：FloatNotifySink 下唯一可见 Edit(1001)/ComboBox(0) 候选，歧义不接管
+        if edit.is_none() {
+            let mut cand: Option<HWND> = None;
+            for c in &cs {
+                if c.vis && c.cls == "Edit" && c.id == 1001 {
+                    for p in &cs {
+                        if p.vis && p.hwnd == c.parent && p.cls == "ComboBox" && p.id == 0 {
+                            for s in &cs {
+                                if s.vis && s.hwnd == p.parent && s.cls == "FloatNotifySink" {
+                                    if cand.is_some() {
+                                        return ResolveOutcome::DialogNoFilename;
+                                    }
+                                    cand = Some(c.hwnd);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            edit = cand;
+        }
+        let Some(edit) = edit else {
+            return ResolveOutcome::DialogNoFilename;
+        };
+        let parent = GetParent(edit).unwrap_or_default();
+        let combo = if class_of(parent) == "ComboBox" { Some(parent) } else { None };
+        let toolbars = cs
+            .iter()
+            .filter(|c| c.vis && c.cls == "ToolbarWindow32" && c.id == 1001)
+            .map(|c| c.hwnd)
+            .collect();
+        let defview = cs
+            .iter()
+            .find(|c| c.vis && c.cls == "SHELLDLL_DefView")
+            .map(|c| c.hwnd)
+            .unwrap_or_default();
+        let ok = GetDlgItem(Some(hwnd), IDOK).unwrap_or_default();
+        ResolveOutcome::FileDialog(DlgControls { defview, ok, edit, combo, toolbars })
+    }
+}
+
+// ---------- 跳转 ----------
+
+pub enum JumpOutcome {
+    Success,
+    /// IDOK 后 2s 内地址栏未到达目标（导航未发生）
+    NotConsumed,
+    /// 发送失败（UIPI / 窗口失效等），附带原因
+    SendFail(String),
+    /// 跳转过程中对话框关闭
+    DialogGone,
+}
+
+
+/// 解析失败/窗口失效时用旧的
+fn fresh_controls(dialog: HWND) -> Option<DlgControls> {
+    match resolve(dialog) {
+        ResolveOutcome::FileDialog(c) => Some(c),
+        _ => None,
+    }
+}
+
+/// 手动点击跳转：写入 → 触发 → 地址栏读回比对（每 tick 重解析控件树，容忍对话框导航时重建控件）
+/// → 等对话框自身回填落定 → 用当前 Edit 恢复原文件名。
+/// 失败路径同样恢复原文件名（防目录路径残留在文件名框）。
+pub unsafe fn jump(
+    uia: &windows::Win32::UI::Accessibility::IUIAutomation,
+    dialog: HWND,
+    c: &DlgControls,
+    target: &str,
+) -> JumpOutcome {
+    let mut tw: Vec<u16> = target.encode_utf16().collect();
+    tw.push(0);
+    if !PathIsDirectoryW(PCWSTR::from_raw(tw.as_ptr())).as_bool() {
+        return JumpOutcome::SendFail("目标不是目录".into());
+    }
+    if !IsWindow(Some(dialog)).as_bool() || !IsWindowEnabled(dialog).as_bool() {
+        return JumpOutcome::SendFail("对话框不可用".into());
+    }
+    let Some(original) = get_text(c.edit) else {
+        return JumpOutcome::SendFail("读原文件名失败".into());
+    };
+    let mut folder = target.to_string();
+    if !folder.ends_with('\\') {
+        folder.push('\\');
+    }
+    if !set_text(c.edit, &folder) {
+        return JumpOutcome::SendFail("写入文件名框失败(权限?)".into());
+    }
+    // WM_SETTEXT 不产生编辑通知，补 CBN_EDITCHANGE：发给 ComboBox 的父窗口（Pane WriteFilename）
+    if let Some(combo) = c.combo {
+        let id = GetDlgCtrlID(combo);
+        let gp = GetParent(combo).unwrap_or_default();
+        let wp = WPARAM(((id as usize) & 0xFFFF) | ((CBN_EDITCHANGE as usize) << 16));
+        if send(gp, WM_COMMAND, wp, LPARAM(combo.0 as isize)).is_none() {
+            return JumpOutcome::SendFail("CBN_EDITCHANGE 发送失败".into());
+        }
+    }
+    // 触发导航：WM_COMMAND(IDOK, BN_CLICKED)，lParam=真实按钮句柄
+    let ok = if c.ok.0 as isize == 0 { GetDlgItem(Some(dialog), IDOK).unwrap_or_default() } else { c.ok };
+    let wp = WPARAM((IDOK as usize) & 0xFFFF);
+    if send(dialog, WM_COMMAND, wp, LPARAM(ok.0 as isize)).is_none() {
+        return JumpOutcome::SendFail("IDOK 发送失败".into());
+    }
+    // 阶段一：轮询地址栏读回 == 目标。原句柄优先（保存型实测跨导航存活），
+    // 失效/读不回时重解析控件树（打开型对话框导航时会重建 Edit/工具栏）。
+    let target_norm = norm(target);
+    let deadline = Instant::now() + Duration::from_millis(2000);
+    let mut navigated = false;
+    while Instant::now() < deadline {
+        if !IsWindow(Some(dialog)).as_bool() {
+            break;
+        }
+        let mut matched = false;
+        if let Some(a) = read_current_dir(uia, &c.toolbars) {
+            if norm(&a) == target_norm {
+                matched = true;
+            }
+        }
+        if !matched {
+            if let Some(fc) = fresh_controls(dialog) {
+                if let Some(a) = read_current_dir(uia, &fc.toolbars) {
+                    if norm(&a) == target_norm {
+                        matched = true;
+                    }
+                }
+            }
+        }
+        if matched {
+            navigated = true;
+            break;
+        }
+        pump();
+        windows::Win32::System::Threading::Sleep(30);
+    }
+    if !navigated {
+        return if IsWindow(Some(dialog)).as_bool() { JumpOutcome::NotConsumed } else { JumpOutcome::DialogGone };
+    }
+    // 阶段二：等对话框自身的回填落定（文本脱离写入值；另存为会回填 SetFileName 预填值），
+    // 再恢复原文件名，避免被回填覆盖。原句柄优先，失效则用重解析的新 Edit。超时也照常恢复。
+    let deadline2 = Instant::now() + Duration::from_millis(600);
+    let mut restore_edit = None;
+    while Instant::now() < deadline2 {
+        if !IsWindow(Some(dialog)).as_bool() {
+            break;
+        }
+        let edit = if IsWindow(Some(c.edit)).as_bool() {
+            c.edit
+        } else {
+            match fresh_controls(dialog) {
+                Some(fc) => fc.edit,
+                None => {
+                    pump();
+                    windows::Win32::System::Threading::Sleep(30);
+                    continue;
+                }
+            }
+        };
+        if let Some(t) = get_text(edit) {
+            if t != folder {
+                restore_edit = Some(edit);
+                break;
+            }
+        }
+        pump();
+        windows::Win32::System::Threading::Sleep(30);
+    }
+    // 恢复原文件名（成功路径必做；原句柄存活时优先用原句柄——保存型实测有效）
+    if IsWindow(Some(dialog)).as_bool() {
+        let edit = if IsWindow(Some(c.edit)).as_bool() {
+            c.edit
+        } else {
+            restore_edit
+                .or_else(|| fresh_controls(dialog).map(|fc| fc.edit))
+                .unwrap_or(c.edit)
+        };
+        if !set_text(edit, &original) {
+            return JumpOutcome::SendFail("恢复原文件名失败".into());
+        }
+    }
+    // 落点校验已在阶段一完成（地址栏读回比对，DESIGN.md 5.3）
+    JumpOutcome::Success
+}
+
+// ---------- 消息收发 ----------
+
+pub unsafe fn send(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<usize> {
+    let mut r: usize = 0;
+    let ok = SendMessageTimeoutW(h, msg, w, l, SMTO_ABORTIFHUNG | SMTO_BLOCK, 1500, Some(&mut r));
+    if ok.0 != 0 {
+        Some(r)
+    } else {
+        None
+    }
+}
+
+pub unsafe fn get_text(h: HWND) -> Option<String> {
+    let len = send(h, WM_GETTEXTLENGTH, WPARAM(0), LPARAM(0))? as usize;
+    if len > 32767 {
+        return None;
+    }
+    let mut buf = vec![0u16; len + 1];
+    let r = send(h, WM_GETTEXT, WPARAM(len + 1), LPARAM(buf.as_mut_ptr() as isize))?;
+    let used = r.min(len);
+    Some(String::from_utf16_lossy(&buf[..used]))
+}
+
+pub unsafe fn set_text(h: HWND, s: &str) -> bool {
+    let mut wide: Vec<u16> = s.encode_utf16().collect();
+    wide.push(0);
+    matches!(send(h, WM_SETTEXT, WPARAM(0), LPARAM(wide.as_ptr() as isize)), Some(x) if x != 0)
+}
+
+// ---------- 地址栏 ----------
+
+/// 从地址栏工具栏的 UIA Name 剥出路径：「地址: C:\\x」/「Address: C:\\x」/裸路径都接受。
+pub fn parse_address(name: &str) -> Option<String> {
+    let t = name.trim();
+    if is_abs_path(t) {
+        return Some(t.to_string());
+    }
+    for sep in ['：', ':'] {
+        if let Some(pos) = t.find(sep) {
+            let rest = t[pos + sep.len_utf8()..].trim_start();
+            if is_abs_path(rest) {
+                return Some(rest.to_string());
+            }
+        }
+    }
+    None
+}
+
+pub fn is_abs_path(s: &str) -> bool {
+    let b: Vec<char> = s.chars().collect();
+    (b.len() > 2 && b[1] == ':' && b[2] == '\\') || s.starts_with("\\\\")
+}
+
+/// 去重键（Pane Key()）：正斜杠归一、根以上去尾斜杠、小写。
+pub fn norm(p: &str) -> String {
+    let mut s = p.replace('/', "\\");
+    while s.chars().count() > 3 && s.ends_with('\\') {
+        s.pop();
+    }
+    s.to_lowercase()
+}
+
+/// 当前目录：逐个尝试 ToolbarWindow32(1001) 候选，读回并解析为绝对路径。
+pub unsafe fn read_current_dir(
+    uia: &windows::Win32::UI::Accessibility::IUIAutomation,
+    toolbars: &[HWND],
+) -> Option<String> {
+    for tb in toolbars {
+        if let Some(name) = uia::element_name(uia, tb.0 as isize) {
+            if let Some(p) = parse_address(&name) {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+pub fn hwnd_str(h: isize) -> String {
+    format!("0x{:X}", h)
+}

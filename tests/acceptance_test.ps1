@@ -1,0 +1,295 @@
+﻿# CtrlG 最小原型验收测试（另存为场景为主，含打开场景）
+# 流程：起 CtrlG → 开一个 Explorer 窗口指向目标目录 → 弹出对话框（宿主进程）→
+#       模拟用户改文件名 → 等浮层 → 真实鼠标点击目标项 → 断言导航成功且文件名保留 →
+#       关闭对话框 → 断言宿主收到 Cancel（未被误提交）→ 断言日志记成功。
+# 用法：powershell -NoProfile -ExecutionPolicy Bypass -File tests\acceptance_test.ps1 [-Mode save|open] [-ExePath <ctrlg.exe>]
+param(
+    [ValidateSet('save', 'open')][string]$Mode = 'save',
+    [string]$ExePath = (Join-Path $PSScriptRoot '..\target\debug\ctrlg.exe')
+)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+
+$target = Join-Path $env:TEMP 'ctrlg-mvptest\target-dir'
+$scratch = Join-Path $env:TEMP 'ctrlg-mvptest\scratch'
+New-Item -ItemType Directory -Force -Path $target, $scratch | Out-Null
+Set-Content -Path (Join-Path $target 'keep.txt') -Value 'sentinel'
+
+Add-Type -TypeDefinition @"
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+using System.Collections.Generic;
+
+public struct POINT { public int X, Y; }
+
+[StructLayout(LayoutKind.Sequential)]
+public struct RECT { public int L, T, R, B; }
+
+public class Ctrl { public IntPtr h; public IntPtr parent; public string cls; public int id; public bool vis;
+  public Ctrl(IntPtr h, IntPtr parent, string cls, int id, bool vis){ this.h=h; this.parent=parent; this.cls=cls; this.id=id; this.vis=vis; } }
+
+public class W {
+  public delegate bool EnumProc(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr h, EnumProc cb, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr l);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassNameW(IntPtr h, StringBuilder sb, int max);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr h, StringBuilder sb, int max);
+  [DllImport("user32.dll")] public static extern int GetDlgCtrlID(IntPtr h);
+  [DllImport("user32.dll")] public static extern IntPtr GetParent(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr hDlg, int id);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr SendMessageTimeoutW(IntPtr h, uint msg, UIntPtr w, IntPtr l, uint flags, uint timeout, out UIntPtr result);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageTimeoutW")] public static extern IntPtr SendMsgText(IntPtr h, uint msg, UIntPtr w, string l, uint flags, uint timeout, out UIntPtr result);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageTimeoutW")] public static extern IntPtr SendMsgSB(IntPtr h, uint msg, UIntPtr w, StringBuilder l, uint flags, uint timeout, out UIntPtr result);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint msg, UIntPtr w, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint flags, int dx, int dy, uint data, UIntPtr extra);
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref POINT p);
+
+  public static string Class(IntPtr h){ var sb=new StringBuilder(256); GetClassNameW(h,sb,256); return sb.ToString(); }
+  public static string Title(IntPtr h){ var sb=new StringBuilder(512); GetWindowTextW(h,sb,512); return sb.ToString(); }
+  public static List<Ctrl> GetChildren(IntPtr hwnd){
+    var list = new List<Ctrl>();
+    EnumChildWindows(hwnd, (h,l)=>{ list.Add(new Ctrl(h, GetParent(h), Class(h), GetDlgCtrlID(h), IsWindowVisible(h))); return true; }, IntPtr.Zero);
+    return list;
+  }
+  // Pane FolderJumpPolicy.h 三条文件名框规则
+  public static IntPtr FindFilename(IntPtr dialog, List<Ctrl> cs){
+    bool shell=false, accept=false;
+    foreach(var c in cs){ if(c.vis&&c.cls=="SHELLDLL_DefView")shell=true; if(c.vis&&c.cls=="Button"&&c.id==1)accept=true; }
+    if(!shell||!accept) return IntPtr.Zero;
+    foreach(var c in cs) if(c.vis&&c.cls=="Edit"&&c.id==0x480) return c.h;
+    foreach(var c in cs) if(c.vis&&c.cls=="Edit")
+      foreach(var p in cs) if(p.vis&&p.h==c.parent&&p.cls=="ComboBox"&&p.id==0x47c) return c.h;
+    IntPtr cand=IntPtr.Zero;
+    foreach(var c in cs) if(c.vis&&c.cls=="Edit"&&c.id==1001)
+      foreach(var p in cs) if(p.vis&&p.h==c.parent&&p.cls=="ComboBox"&&p.id==0)
+        foreach(var s in cs) if(s.vis&&s.h==p.parent&&s.cls=="FloatNotifySink"){ if(cand!=IntPtr.Zero)return IntPtr.Zero; cand=c.h; }
+    return cand;
+  }
+  public static string ReadText(IntPtr h){
+    UIntPtr r; var sb=new StringBuilder(32768);
+    var ok = SendMsgSB(h, 0x000D, (UIntPtr)32768, sb, 0x9, 1500, out r);
+    return ok!=IntPtr.Zero ? sb.ToString() : null;
+  }
+  public static bool WriteText(IntPtr h, string text){
+    UIntPtr r; var ok = SendMsgText(h, 0x000C, UIntPtr.Zero, text, 0x9, 1500, out r);
+    return ok!=IntPtr.Zero && r!=UIntPtr.Zero;
+  }
+  public static IntPtr SendMsg(IntPtr h, uint msg, UIntPtr w, IntPtr l){
+    UIntPtr r; return SendMessageTimeoutW(h, msg, w, l, 0x9, 1500, out r);
+  }
+  // WM_SETTEXT 后补 CBN_EDITCHANGE：发给 ComboBox 的父窗口（Pane WriteFilename 语义）
+  public static bool NotifyEditChange(IntPtr edit){
+    var combo = GetParent(edit);
+    if(Class(combo)!="ComboBox") return true;
+    var cid = GetDlgCtrlID(combo) & 0xFFFF;
+    UIntPtr w = (UIntPtr)((uint)cid + (5u<<16)); // CBN_EDITCHANGE=5
+    return SendMsg(GetParent(combo), 0x0111, w, combo)!=IntPtr.Zero;
+  }
+}
+"@
+
+[void][W]::SetProcessDPIAware()
+
+# ---------- 结果收集 ----------
+$results = New-Object System.Collections.Generic.List[string]
+$explorerItem = $null
+$ctrlg = $null
+$hostProc = $null
+function Check([string]$name, [bool]$ok, [string]$detail = '') {
+    $verdict = 'FAIL'; if ($ok) { $verdict = 'PASS' }
+    $line = "$verdict  $name"
+    if ($detail) { $line = "$line  [$detail]" }
+    $script:results.Add($line)
+    Write-Host $line
+}
+function Finish([int]$code) {
+    try { if ($script:explorerItem) { $script:explorerItem.Quit() } } catch { }
+    if ($script:ctrlg) { Get-Process -Id $script:ctrlg.Id -ErrorAction SilentlyContinue | Stop-Process -Force }
+    if ($script:hostProc) { Get-Process -Id $script:hostProc.Id -ErrorAction SilentlyContinue | Stop-Process -Force }
+    $fails = 0; foreach ($r in $script:results) { if ($r -like 'FAIL*') { $fails++ } }
+    $summary = "$fails 项失败"; if ($fails -eq 0) { $summary = '全部通过' }
+    Write-Host ''
+    Write-Host "==== $Mode 模式验收：$summary ===="
+    if ($fails -gt 0) { exit 1 } else { exit 0 }
+}
+
+# ---------- 0. 环境准备 ----------
+if (-not (Test-Path $ExePath)) { Write-Host "FAIL  ctrlg.exe 不存在: $ExePath（先 cargo build）"; exit 1 }
+$ctrlgLog = Join-Path $env:LOCALAPPDATA 'CtrlG\ctrlg.log'
+$logBefore = ''
+if (Test-Path $ctrlgLog) { $logBefore = Get-Content $ctrlgLog -Raw -Encoding UTF8 }
+Get-Process -Name ctrlg -ErrorAction SilentlyContinue | Stop-Process -Force
+
+# ---------- 1. 启动 CtrlG ----------
+$ctrlg = Start-Process -FilePath $ExePath -PassThru
+Start-Sleep -Milliseconds 800
+
+# ---------- 2. 打开目标目录的 Explorer 窗口 ----------
+Start-Process explorer.exe -ArgumentList "`"$target`""
+$targetUrl = 'file:///' + ($target -replace '\\', '/')
+$deadline = (Get-Date).AddSeconds(12)
+while ((Get-Date) -lt $deadline -and -not $explorerItem) {
+    try {
+        $sh = New-Object -ComObject Shell.Application
+        foreach ($w in $sh.Windows()) {
+            if ("$($w.LocationURL)" -ieq $targetUrl) { $explorerItem = $w; break }
+        }
+    } catch { }
+    if (-not $explorerItem) { Start-Sleep -Milliseconds 300 }
+}
+Check 'Explorer 已打开目标目录' ($null -ne $explorerItem) $target
+if (-not $explorerItem) { Finish 1 }
+
+# ---------- 3. 弹出对话框（独立 STA 宿主） ----------
+$resultFile = Join-Path $env:TEMP 'ctrlg-mvptest\host_result.txt'
+Remove-Item $resultFile -ErrorAction SilentlyContinue
+$hostProc = Start-Process powershell -ArgumentList '-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $PSScriptRoot 'dialog_host.ps1'), '-Mode', $Mode -PassThru -WindowStyle Hidden
+$dialogTitle = 'CtrlG-TEST-SAVE'; if ($Mode -eq 'open') { $dialogTitle = 'CtrlG-TEST-OPEN' }
+$dialog = [IntPtr]::Zero; $edit = [IntPtr]::Zero
+$deadline = (Get-Date).AddSeconds(20)
+while ((Get-Date) -lt $deadline -and $dialog -eq [IntPtr]::Zero) {
+    $found = New-Object System.Collections.Generic.List[IntPtr]
+    [void][W]::EnumWindows({ param($h, $l) if ([W]::Class($h) -eq '#32770' -and [W]::IsWindowVisible($h)) { $found.Add($h) }; return $true }, [IntPtr]::Zero)
+    foreach ($h in $found) {
+        [uint32]$pid2 = 0; [void][W]::GetWindowThreadProcessId($h, [ref]$pid2)
+        if ($pid2 -eq $hostProc.Id -and [W]::Title($h) -eq $dialogTitle) {
+            $cs = [W]::GetChildren($h)
+            $e = [W]::FindFilename($h, $cs)
+            if ($e -ne [IntPtr]::Zero) { $dialog = $h; $edit = $e; break }
+        }
+    }
+    if ($dialog -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 200 }
+}
+Check '对话框已出现且签名识别' ($dialog -ne [IntPtr]::Zero) "pid=$($hostProc.Id)"
+if ($dialog -eq [IntPtr]::Zero) { Finish 1 }
+# 确保对话框前台（触发 CtrlG 的前台事件；真实使用中对话框天然前台）
+if ([W]::GetForegroundWindow() -ne $dialog) { [void][W]::SetForegroundWindow($dialog) }
+Start-Sleep -Milliseconds 400
+
+# ---------- 4. 模拟用户把文件名改成 报价-终稿.xlsx ----------
+$userFile = '报价-终稿.xlsx'
+if ($Mode -eq 'save') {
+    $wrote = [W]::WriteText($edit, $userFile)
+    [void][W]::NotifyEditChange($edit)
+    Check '模拟用户改文件名' $wrote "edit 文本=$([W]::ReadText($edit))"
+}
+
+# ---------- 5. 等 CtrlG 浮层 ----------
+$popup = [IntPtr]::Zero
+$deadline = (Get-Date).AddSeconds(10)
+while ((Get-Date) -lt $deadline -and $popup -eq [IntPtr]::Zero) {
+    $found = New-Object System.Collections.Generic.List[IntPtr]
+    [void][W]::EnumWindows({ param($h, $l) if ([W]::Class($h) -eq 'CtrlGListWnd' -and [W]::IsWindowVisible($h)) { $found.Add($h) }; return $true }, [IntPtr]::Zero)
+    if ($found.Count -gt 0) { $popup = $found[0]; break }
+    Start-Sleep -Milliseconds 200
+}
+Check '浮层出现' ($popup -ne [IntPtr]::Zero)
+if ($popup -eq [IntPtr]::Zero) { Finish 1 }
+
+# ---------- 6. 解析日志得到列表顺序与行高，按几何坐标点击目标行 ----------
+# （本进程 ListView 的 UIA/MSAA 暂不可读——已知缺口见 README；列表内容与行高由 CtrlG 日志输出，
+#   行号 → 弹层窗口矩形内的第 i 行中点，点击用真实鼠标事件）
+$logNow = Get-Content $ctrlgLog -Raw -Encoding UTF8
+$delta2 = if ($logNow.Length -gt $logBefore.Length) { $logNow.Substring($logBefore.Length) } else { $logNew }
+$popLine = ($delta2 -split "`n" | Where-Object { $_ -match '\[弹出\]' } | Select-Object -Last 1)
+$items = @()
+$rowH = 0
+if ($popLine -match '\[弹出\]\s*(\d+) 项 \[([^\]]*)\]，行高 (\d+)') {
+    $items = ($Matches[2] -split ' \| ')
+    $rowH = [int]$Matches[3]
+}
+$idx = -1
+for ($i = 0; $i -lt $items.Count; $i++) {
+    if ("$($items[$i])".TrimEnd('\') -ieq $target.TrimEnd('\')) { $idx = $i; break }
+}
+Check '浮层列表含目标目录（日志解析）' ($idx -ge 0 -and $rowH -gt 0) "[$($popLine -replace '\s+', ' ')]"
+if ($idx -lt 0 -or $rowH -le 0) { Finish 1 }
+$pr = New-Object RECT
+[void][W]::GetWindowRect($popup, [ref]$pr)
+$cx = [int](($pr.L + $pr.R) / 2)
+$cy = [int]($pr.T + $idx * $rowH + $rowH / 2 + 1)
+[void][W]::SetCursorPos($cx, $cy)
+Start-Sleep -Milliseconds 120
+[W]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero) # LEFTDOWN
+[W]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero) # LEFTUP
+
+# ---------- 7. 验证跳转结果 ----------
+function Read-Address([IntPtr]$hwnd) {
+    try {
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+        $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ClassNameProperty, 'ToolbarWindow32')
+        $bars = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
+        foreach ($b in $bars) {
+            $nn = $b.Current.Name
+            if ($nn -match '^地址[:：]\s*(.+)$') { return $Matches[1] }
+            if ($nn -match '^Address[:：]\s*(.+)$') { return $Matches[1] }
+        }
+        return $null
+    } catch { return $null }
+}
+$navOk = $false; $addrFinal = $null
+$deadline = (Get-Date).AddSeconds(8)
+while ((Get-Date) -lt $deadline) {
+    Start-Sleep -Milliseconds 250
+    $addrFinal = Read-Address $dialog
+    if ($addrFinal -and "$addrFinal".TrimEnd('\') -ieq $target.TrimEnd('\')) { $navOk = $true; break }
+}
+Check '地址栏到达目标目录' $navOk "读到: $addrFinal"
+
+$dlgAlive = [W]::IsWindow($dialog) -and [W]::IsWindowVisible($dialog) -and (-not [W]::IsIconic($dialog))
+Check '对话框仍开着' $dlgAlive
+
+if ($Mode -eq 'save') {
+    # 恢复是点击后的异步收尾（最长约 0.6s）：轮询等它落定，而不是点击后立即读
+    $nameKept = $false; $boxFinal = $null
+    $deadline3 = (Get-Date).AddSeconds(3)
+    while ((Get-Date) -lt $deadline3) {
+        Start-Sleep -Milliseconds 150
+        $boxFinal = [W]::ReadText($edit)
+        if ("$boxFinal" -eq $userFile) { $nameKept = $true; break }
+    }
+    Check '用户文件名保留' $nameKept "框内: '$boxFinal'"
+}
+
+# ---------- 8. 误提交哨兵 ----------
+$after = Get-ChildItem $target -ErrorAction SilentlyContinue | ForEach-Object Name
+$noSubmit = (($after -join '|') -eq 'keep.txt')
+Check '目标目录无新文件（未被误提交）' $noSubmit ($after -join '|')
+
+# ---------- 9. 关闭对话框并核对宿主结果 ----------
+if ([W]::IsWindow($dialog)) {
+    [void][W]::PostMessageW($dialog, 0x0010, [UIntPtr]::Zero, [IntPtr]::Zero) # WM_CLOSE
+}
+if (-not $hostProc.WaitForExit(10000)) {
+    if ([W]::IsWindow($dialog)) {
+        $btnCancel = [W]::GetDlgItem($dialog, 2)
+        [void][W]::SendMsg($dialog, 0x0111, [UIntPtr]2, $btnCancel) # WM_COMMAND IDCANCEL
+    }
+    $hostProc.WaitForExit(5000) | Out-Null
+}
+$hostLine = ''
+if (Test-Path $resultFile) { $hostLine = Get-Content $resultFile -Raw }
+$hostCancel = $hostLine -match 'ShowDialog=Cancel'
+Check '宿主收到 Cancel（未触发保存）' $hostCancel ($hostLine.Trim())
+
+# ---------- 10. CtrlG 日志 ----------
+$logNew = ''
+if (Test-Path $ctrlgLog) { $logNew = Get-Content $ctrlgLog -Raw -Encoding UTF8 }
+$delta = ''
+if ($logNew.Length -gt $logBefore.Length) { $delta = $logNew.Substring($logBefore.Length) }
+$logOk = ($delta -match '成功') -and ($delta -match [regex]::Escape($target.TrimEnd('\')))
+$hits = ($delta -split "`n" | Where-Object { $_ -match '成功|失败|降级' } | Select-Object -First 3) -join '; '
+Check 'CtrlG 日志记录成功' $logOk $hits
+
+Finish 0
