@@ -22,6 +22,9 @@ const CLSID_SHELL_WINDOWS: GUID = GUID::from_values(
 pub struct Directory {
     pub hwnd: isize,
     pub path: String,
+    /// 该目录是否是所在窗口「当前激活」的那一个：Explorer 恒为 true（窗口只报当前目录），
+    /// Opus 只有源栏当前可见的标签为 true。列表里窗口内排第一，也是自动跳转的唯一候选。
+    pub active: bool,
 }
 
 pub fn is_explorer_class(class: &str) -> bool {
@@ -65,7 +68,7 @@ pub unsafe fn collect_explorer() -> Vec<Directory> {
         }
         let Some(path) = url_to_path(&urls) else { continue };
         if is_usable_directory(&path) {
-            out.push(Directory { hwnd: hv, path });
+            out.push(Directory { hwnd: hv, path, active: true });
         }
     }
     out
@@ -79,17 +82,21 @@ pub fn is_usable_directory(path: &str) -> bool {
     unsafe { PathIsDirectoryW(PCWSTR::from_raw(wide.as_ptr())).as_bool() }
 }
 
-/// 合并列表前按最近获焦的窗口单独定位自动跳转目标，避免来源失败时误用列表首项。
+/// 列表按「窗口最近获焦倒序 → 同窗口内激活标签在前」排列，按规范化路径去重（首次出现者留下）；
+/// 自动跳转只认最近获焦窗口的激活标签，取不到就放弃，不拿列表首项兜底。
 pub fn sort_and_dedup(
     mut directories: Vec<Directory>,
     mru: &HashMap<isize, u64>,
     latest: Option<isize>,
 ) -> (Vec<String>, Option<String>) {
     let automatic = latest.filter(|hwnd| mru.contains_key(hwnd)).and_then(|hwnd| {
-        directories.iter().find(|dir| dir.hwnd == hwnd).map(|dir| dir.path.clone())
+        directories
+            .iter()
+            .find(|dir| dir.hwnd == hwnd && dir.active)
+            .map(|dir| dir.path.clone())
     });
-    // 稳定排序，同序号的目录保持枚举顺序。
-    directories.sort_by_key(|dir| Reverse(mru.get(&dir.hwnd).copied().unwrap_or(0)));
+    // 稳定排序：同序号的目录保持枚举顺序（Opus 侧即「激活标签打头、其余按 XML顺序」）。
+    directories.sort_by_key(|dir| (Reverse(mru.get(&dir.hwnd).copied().unwrap_or(0)), !dir.active));
     let mut seen = HashSet::new();
     let list = directories.into_iter().map(|dir| dir.path).filter(|path| seen.insert(norm(path))).collect();
     (list, automatic)
@@ -164,5 +171,51 @@ mod tests {
             }
             assert!(cast_ok, "Shell 窗口项 QI IWebBrowserApp 全部失败（26100 须用基类接口）");
         }
+    }
+
+    fn dir(hwnd: isize, path: &str, active: bool) -> Directory {
+        Directory { hwnd, path: path.to_string(), active }
+    }
+
+    /// 列表顺序：窗口按最近获焦倒序，同窗口内激活标签（最近点过的那个）打头。
+    #[test]
+    fn list_orders_by_window_mru_with_the_active_tab_first() {
+        let mru = HashMap::from([(0x10isize, 5u64), (0x20isize, 9u64)]);
+        let dirs = vec![
+            dir(0x10, r"C:\old-active", true),
+            dir(0x10, r"C:\old-background", false),
+            dir(0x20, r"C:\new-background", false),
+            dir(0x20, r"C:\new-active", true),
+        ];
+        let (list, automatic) = sort_and_dedup(dirs, &mru, Some(0x20));
+        assert_eq!(
+            list,
+            vec![r"C:\new-active", r"C:\new-background", r"C:\old-active", r"C:\old-background"]
+        );
+        assert_eq!(automatic.as_deref(), Some(r"C:\new-active"));
+    }
+
+    /// 同一路径出现在多个窗口时只留最近获焦那份（尾斜杠、大小写、斜杠方向都算同一路径）。
+    #[test]
+    fn list_dedups_keeping_the_newest_copy() {
+        let mru = HashMap::from([(0x10isize, 5u64), (0x20isize, 9u64)]);
+        let dirs = vec![
+            dir(0x10, r"C:\Work", true),
+            dir(0x20, r"c:/work/", true),
+            dir(0x20, r"C:\Other", false),
+        ];
+        let (list, automatic) = sort_and_dedup(dirs, &mru, Some(0x20));
+        assert_eq!(list, vec![r"c:/work/", r"C:\Other"]);
+        assert_eq!(automatic.as_deref(), Some(r"c:/work/"));
+    }
+
+    /// 最近获焦窗口判不出激活标签（双栏源栏不唯一）时，不得拿列表首项兜底自动跳转。
+    #[test]
+    fn automatic_never_falls_back_to_the_list_head() {
+        let mru = HashMap::from([(0x10isize, 5u64), (0x20isize, 9u64)]);
+        let dirs = vec![dir(0x10, r"C:\older", true), dir(0x20, r"C:\newer", false)];
+        let (list, automatic) = sort_and_dedup(dirs, &mru, Some(0x20));
+        assert_eq!(list, vec![r"C:\newer", r"C:\older"]);
+        assert_eq!(automatic, None);
     }
 }

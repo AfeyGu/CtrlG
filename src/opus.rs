@@ -125,6 +125,9 @@ unsafe fn helper_path(pid: u32) -> Option<PathBuf> {
         .then(|| image.with_file_name("dopusrt.exe"))
 }
 
+/// 列出所有 Lister 的所有标签路径（含后台标签），并标注每个窗口「当前激活」的那一个：
+/// 单栏只有一条带 `active_tab` 的可见标签，直接就是它；双栏取 `tab_state="1"` 的源栏可见标签。
+/// 判不出唯一激活标签的窗口（双栏源栏不唯一），候选照列但 active 全为 false。
 fn parse_paths(xml: &str) -> Option<Vec<Directory>> {
     let doc = Document::parse(xml).ok()?;
     let root = doc.root_element();
@@ -135,12 +138,9 @@ fn parse_paths(xml: &str) -> Option<Vec<Directory>> {
         return None;
     }
 
-    // 只有带 active_tab 的标签才是所在栏当前可见的标签，按窗口归组。
-    let mut windows: Vec<(isize, Vec<(Option<&str>, String)>)> = Vec::new();
+    // 每个窗口一行：(该标签是否可见, tab_state, 路径)。可见由 active_tab 标记。
+    let mut windows: Vec<(isize, Vec<(bool, Option<&str>, String)>)> = Vec::new();
     for node in root.children().filter(|node| node.has_tag_name("path")) {
-        if !matches!(node.attribute("active_tab"), Some("1" | "2")) {
-            continue;
-        }
         let Some(hwnd) = node
             .attribute("lister")
             .and_then(|id| id.strip_prefix("0x"))
@@ -150,7 +150,11 @@ fn parse_paths(xml: &str) -> Option<Vec<Directory>> {
         else {
             continue;
         };
-        let row = (node.attribute("tab_state"), node.text().unwrap_or_default().to_string());
+        let row = (
+            matches!(node.attribute("active_tab"), Some("1" | "2")),
+            node.attribute("tab_state"),
+            node.text().unwrap_or_default().to_string(),
+        );
         match windows.iter_mut().find(|(id, _)| *id == hwnd) {
             Some((_, rows)) => rows.push(row),
             None => windows.push((hwnd, vec![row])),
@@ -159,19 +163,25 @@ fn parse_paths(xml: &str) -> Option<Vec<Directory>> {
 
     let mut dirs = Vec::new();
     for (hwnd, rows) in windows {
-        // 双栏：源栏唯一（tab_state=1）。单栏：只有一个可见标签。
-        // 单栏的 tab_state 是跨窗口的 source/destination/off 状态，不能拿它挑栏。
-        let picked = if rows.len() == 1 {
-            rows.first()
+        let visible: Vec<usize> = (0..rows.len()).filter(|i| rows[*i].0).collect();
+        let active = if visible.len() == 1 {
+            visible.first().copied()
         } else {
-            let mut sources = rows.iter().filter(|(state, _)| *state == Some("1"));
+            // 双栏才用源栏标记：单栏的 tab_state 是跨窗口的 source/destination/off 状态，拿它挑栏会选错。
+            let mut sources = visible.iter().copied().filter(|i| rows[*i].1 == Some("1"));
             match (sources.next(), sources.next()) {
-                (Some(row), None) => Some(row),
+                (Some(i), None) => Some(i),
                 _ => None,
             }
         };
-        if let Some((_, path)) = picked {
-            dirs.push(Directory { hwnd, path: path.clone() });
+        // 激活标签打头，其余按 XML 顺序（左/上栏自上而下，再右/下栏）。
+        if let Some(i) = active {
+            dirs.push(Directory { hwnd, path: rows[i].2.clone(), active: true });
+        }
+        for (i, row) in rows.iter().enumerate() {
+            if Some(i) != active {
+                dirs.push(Directory { hwnd, path: row.2.clone(), active: false });
+            }
         }
     }
     Some(dirs)
@@ -180,58 +190,65 @@ fn parse_paths(xml: &str) -> Option<Vec<Directory>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashMap;
 
+    /// 列表要展开窗口的全部标签（含后台），最近激活的那一个排在本窗最前。
     #[test]
-    fn opus_paths_choose_one_visible_directory_per_window() {
+    fn opus_paths_list_every_tab_and_mark_the_active_one() {
         let xml = concat!(
             "\u{feff}",
             r#"<?xml version="1.0" encoding="UTF-8"?>
 <results command="paths" result="1">
-  <path lister="0x98" side="2" active_tab="2" tab_state="2">C:\Other pane</path>
-  <path lister="0x98" side="1" active_tab="1" tab_state="1" display_path="Alias">C:\资料 &amp; 图片</path>
-  <path lister="0x98" side="1">D:\Other tab</path>
-  <path lister="0x42" active_tab="1" tab_state="2">C:\Destination-only window</path>
-  <path lister="0x44" active_tab="1" tab_state="1">C:\Source window</path>
+  <path lister="0x98" side="1" active_tab="1" tab_state="2">C:\Left active</path>
+  <path lister="0x98" side="1">D:\Left background</path>
+  <path lister="0x98" side="2" active_tab="2" tab_state="1">C:\资料 &amp; 图片</path>
+  <path lister="0x42" active_tab="1" tab_state="2">C:\Single pane</path>
+  <path lister="0x42">D:\Single background</path>
 </results>"#
         );
         let dirs = parse_paths(xml).unwrap();
-        let paths: HashMap<_, _> = dirs
-            .iter()
-            .map(|dir| (dir.hwnd, dir.path.as_str()))
-            .collect();
-        assert_eq!(dirs.len(), 3);
-        assert_eq!(paths[&0x98], r"C:\资料 & 图片");
-        // 单栏窗口即使 tab_state 是 destination，也只有这一个可见标签，照样采用
-        assert_eq!(paths[&0x42], r"C:\Destination-only window");
-        assert_eq!(paths[&0x44], r"C:\Source window");
+        let paths: Vec<_> = dirs.iter().map(|dir| dir.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            vec![
+                r"C:\资料 & 图片", // 0x98 双栏源栏（右栏），排本窗最前
+                r"C:\Left active",
+                r"D:\Left background",
+                r"C:\Single pane", // 0x42 单栏唯一可见标签
+                r"D:\Single background",
+            ]
+        );
+        let active: Vec<_> = dirs.iter().filter(|dir| dir.active).map(|dir| dir.hwnd).collect();
+        assert_eq!(active, vec![0x98, 0x42]);
     }
 
+    /// 双栏源栏判不出来时，标签照列，但没有一个能当「最近激活」用于自动跳转。
     #[test]
-    fn opus_paths_drop_a_dual_lister_without_a_unique_source() {
+    fn opus_paths_drop_the_active_mark_when_no_unique_source() {
         let dirs = parse_paths(
             r#"<results command="paths" result="1">
   <path lister="0x98" active_tab="1" tab_state="2">C:\Left</path>
   <path lister="0x98" active_tab="2" tab_state="2">C:\Right</path>
-  <path lister="0x99" active_tab="1" tab_state="1">C:\Fine</path>
 </results>"#,
         )
         .unwrap();
-        assert_eq!(dirs.len(), 1);
-        assert_eq!(dirs[0].hwnd, 0x99);
+        assert_eq!(dirs.len(), 2);
+        assert!(dirs.iter().all(|dir| !dir.active), "源栏不唯一时不得猜激活标签");
     }
 
+    /// 虚拟位置（文件集合 / FTP / 压缩包）会被解析出来，但进不了可用目录。
     #[test]
-    fn opus_paths_never_substitute_another_tab_for_a_virtual_source() {
+    fn opus_paths_keep_virtual_tabs_out_of_usable_directories() {
         let dirs = parse_paths(
             r#"<results command="paths" result="1">
-  <path lister="0x98" side="1" active_tab="1" tab_state="2">C:\Other pane</path>
+  <path lister="0x98" side="1" active_tab="1" tab_state="2">C:\Windows</path>
   <path lister="0x98" side="2" active_tab="2" tab_state="1">coll://Results</path>
 </results>"#,
         )
         .unwrap();
-        assert_eq!(dirs.len(), 1);
-        assert!(!is_usable_directory(&dirs[0].path));
+        assert_eq!(dirs.len(), 2);
+        let usable: Vec<_> = dirs.iter().filter(|dir| is_usable_directory(&dir.path)).collect();
+        assert_eq!(usable.len(), 1);
+        assert_eq!(usable[0].path, r"C:\Windows");
     }
 
     #[test]
