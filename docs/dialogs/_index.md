@@ -9,6 +9,7 @@
 | --- | --- | --- | --- |
 | 新式打开 / 另存为（Vista+ `IFileDialog`） | `#32770` + 可见 `SHELLDLL_DefView` + 可见 `Button(IDOK)` + 文件名框三规则 | **已实现**，save/open 双模式自动化验收通过 | [modern-open-save.md](modern-open-save.md) |
 | 选文件夹（`FOS_PICKFOLDERS`） | 有 DefView+IDOK，无文件名框 | 不接管（签名自然排除；提交型语义另立，见档案） | [pick-folders.md](pick-folders.md) |
+| AutoCAD 私有经典对话框（图形另存为 / 选择文件） | `#32770` + 可见 `SHELLDLL_DefView` + 可见 `Button(IDOK)` + `Edit(1001)` 位于 `ComboBox(13006)` | 未实现（调研完成，读写手段均已实测） | [autocad-classic.md](autocad-classic.md) |
 | 旧式（`GetOpenFileName` / `GetSaveFileName`） | `#32770`，无 `SHELLDLL_DefView` | 不识别（未 spike） | [legacy-comdlg32.md](legacy-comdlg32.md) |
 | 自绘（Qt `DontUseNativeDialog`、Swing、Adobe 系等） | 无系统文件对话框 | 不适配（硬边界，见档案） | [custom-drawn.md](custom-drawn.md) |
 
