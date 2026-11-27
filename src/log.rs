@@ -9,7 +9,9 @@ use windows::Win32::System::SystemInformation::GetLocalTime;
 pub fn log(tag: &str, msg: &str) {
     let ts = local_timestamp();
     let line = format!("[{}] [{}] {}", ts, tag, msg);
-    eprintln!("{}", line);
+    // GUI 子系统无控制台，stderr 写失败必须忽略（不能用 eprintln!，写失败会 panic）
+    let _ = std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes());
+    let _ = std::io::Write::write_all(&mut std::io::stderr(), b"\n");
     let _ = append_to_file(&line);
 }
 

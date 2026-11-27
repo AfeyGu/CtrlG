@@ -2,6 +2,9 @@
 //! 分层对应 DESIGN.md 5.1：L0 触发（前台事件 + 40ms 重试识别）在 main，L1 sources，L2 popup，
 //! L3/L4 dialog，L5 log。全程单线程 STA，零注入，写入走 Win32 消息。
 
+// 常驻托盘工具：Windows 子系统，双击不弹控制台；日志走文件（log.rs）。
+#![windows_subsystem = "windows"]
+
 mod dialog;
 mod log;
 mod popup;

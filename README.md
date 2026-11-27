@@ -14,7 +14,8 @@ cargo build                 # 产物 target\debug\ctrlg.exe
 cargo run
 ```
 
-- 常驻托盘（图标右键 → 退出）。日志：控制台 + `%LOCALAPPDATA%\CtrlG\ctrlg.log`。
+- 双击 `target\release\ctrlg.exe` 即常驻托盘（Windows 子系统，无控制台窗口；托盘图标右键 → 退出）。
+  日志：`%LOCALAPPDATA%\CtrlG\ctrlg.log`（开发时 `cargo run` 从终端启动，stderr 同步输出）。
 - 零注入、零轮询：前台事件驱动；写入走 `WM_SETTEXT → CBN_EDITCHANGE → WM_COMMAND(IDOK)`，
   落点以地址栏 UIA 读回比对为准，跳转后恢复用户原文件名。
 - 目录来源（MVP）：仅 Explorer（`IShellWindows`），按前台激活序近似 MRU，排除对话框当前目录。
