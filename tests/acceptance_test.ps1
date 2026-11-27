@@ -107,6 +107,20 @@ $results = New-Object System.Collections.Generic.List[string]
 $explorerItem = $null
 $ctrlg = $null
 $hostProc = $null
+$hostProc2 = $null
+# auto-dir 常量（8b 自动跳转段用）。Close-ExplorerAt 按 LocationURL 剥前缀后
+# 与完整路径精确比对，不会误伤用户自己的同名文件夹窗口
+$autoDir = Join-Path $env:TEMP 'ctrlg-mvptest\auto-dir'
+function Close-ExplorerAt([string]$Path) {
+    if (-not $Path) { return }
+    $sh = New-Object -ComObject Shell.Application
+    foreach ($w in @($sh.Windows())) {
+        $u = "$($w.LocationURL)"
+        if ($u -eq '') { continue }
+        $p = ($u -replace '^file:///', '') -replace '/', '\'
+        if ($p.TrimEnd('\') -ieq $Path.TrimEnd('\')) { try { $w.Quit() } catch { } }
+    }
+}
 function Check([string]$name, [bool]$ok, [string]$detail = '') {
     $verdict = 'FAIL'; if ($ok) { $verdict = 'PASS' }
     $line = "$verdict  $name"
@@ -116,6 +130,10 @@ function Check([string]$name, [bool]$ok, [string]$detail = '') {
 }
 function Finish([int]$code) {
     try { if ($script:explorerItem) { $script:explorerItem.Quit() } } catch { }
+    # 兜底：任何退出路径都不留测试 Explorer 窗口（历史坑：URL 前缀没剥导致每轮遗留）
+    Close-ExplorerAt $script:target
+    Close-ExplorerAt $script:autoDir
+    Close-ExplorerAt $script:scratch
     if ($script:ctrlg) { Get-Process -Id $script:ctrlg.Id -ErrorAction SilentlyContinue | Stop-Process -Force }
     if ($script:hostProc) { Get-Process -Id $script:hostProc.Id -ErrorAction SilentlyContinue | Stop-Process -Force }
     if ($script:hostProc2) { Get-Process -Id $script:hostProc2.Id -ErrorAction SilentlyContinue | Stop-Process -Force }
@@ -128,6 +146,11 @@ function Finish([int]$code) {
 
 # ---------- 0. 环境准备 ----------
 if (-not (Test-Path $ExePath)) { Write-Host "FAIL  ctrlg.exe 不存在: $ExePath（先 cargo build）"; exit 1 }
+# 清掉上一轮可能遗留的测试 Explorer 窗口（含中断残留），保证从干净状态开始
+Close-ExplorerAt $target
+Close-ExplorerAt $autoDir
+Close-ExplorerAt $scratch
+Start-Sleep -Milliseconds 400
 $ctrlgLog = Join-Path $env:LOCALAPPDATA 'CtrlG\ctrlg.log'
 $logBefore = ''
 if (Test-Path $ctrlgLog) { $logBefore = Get-Content $ctrlgLog -Raw -Encoding UTF8 }
@@ -315,7 +338,6 @@ Check '目标目录无新文件（未被误提交）' $noSubmit ($after -join '|
 
 # ---------- 8b. 重聚焦自动跳转（用户决策）----------
 # 切走到 Explorer 并打开另一目录，切回对话框 → 应自动跳到该位置，无需点列表
-$autoDir = Join-Path $env:TEMP 'ctrlg-mvptest\auto-dir'
 New-Item -ItemType Directory -Force -Path $autoDir | Out-Null
 $autoExplorer = Start-Process explorer.exe -ArgumentList "`"$autoDir`"" -PassThru
 $expHwnd = [IntPtr]::Zero
@@ -328,6 +350,7 @@ while ((Get-Date) -lt $deadline -and $expHwnd -eq [IntPtr]::Zero) {
 }
 if ($expHwnd -eq [IntPtr]::Zero) {
     Write-Host 'NOTE  自动跳转断言跳过（auto-dir Explorer 窗口未找到）'
+    Close-ExplorerAt $autoDir
 } else {
     # 切到 Explorer（此刻 CtrlG 收浮层），再切回对话框 → 触发自动跳转
     [void][W]::SetForegroundWindow($expHwnd)
@@ -364,6 +387,9 @@ if ($expHwnd -eq [IntPtr]::Zero) {
     $logNowA = Get-Content $ctrlgLog -Raw -Encoding UTF8
     $deltaA = if ($logNowA.Length -gt $logBefore.Length) { $logNowA.Substring($logBefore.Length) } else { $logNowA }
     Check '日志记录自动成功' ($deltaA -match '\[自动成功\]')
+    # 本段窗口用完即关，不拖到收尾（历史坑：清理匹配坏导致每轮遗留 auto-dir 窗口）
+    Close-ExplorerAt $autoDir
+    Start-Sleep -Milliseconds 400
 }
 
 # ---------- 9. 关闭对话框并核对宿主结果 ----------
@@ -384,10 +410,7 @@ Check '宿主收到 Cancel（未触发保存）' $hostCancel ($hostLine.Trim())
 
 # ---------- 10. 空态：关掉测试开的 Explorer 窗口，再弹一次对话框 ----------
 try { $explorerItem.Quit() } catch { }
-$sh = New-Object -ComObject Shell.Application
-foreach ($w in $sh.Windows()) {
-    if ("$($w.LocationURL)".ToLower().Replace('/','\') -eq $autoDir.ToLower()) { try { $w.Quit() } catch { } }
-}
+Close-ExplorerAt $autoDir
 Start-Sleep -Milliseconds 800
 $hostProc2 = Start-Process powershell -ArgumentList '-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $PSScriptRoot 'dialog_host.ps1'), '-Mode', $Mode -PassThru -WindowStyle Hidden
 $dialog2 = [IntPtr]::Zero
