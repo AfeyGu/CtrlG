@@ -6,8 +6,7 @@ Windows 常驻小工具：文件「打开 / 另存为」对话框出现时，自
 
 日常用法两种：点浮层里的目录直接跳；或切到资源管理器找到目标文件夹，**切回对话框自动跳过去**（无需再点）。
 
-文档地图：方案 `docs/DESIGN.md` · 对话框类型档案 `docs/dialogs/_index.md` ·
-Pane 调研 `docs/pane-notes.md` · 美化阶段目标 `docs/UI.md`。
+开发进度与接手入口见 [PRD.md](PRD.md)。相关资料见 [整体设计](docs/DESIGN.md) · [对话框类型档案](docs/dialogs/_index.md) · [Pane 调研](docs/pane-notes.md) · [界面方案](docs/UI.md)。
 
 ## 构建 / 运行
 
@@ -18,9 +17,9 @@ cargo run
 
 - 双击 `target\release\ctrlg.exe` 即常驻托盘（Windows 子系统，无控制台窗口；托盘图标右键 → 退出）。
   日志：`%LOCALAPPDATA%\CtrlG\ctrlg.log`（开发时 `cargo run` 从终端启动，stderr 同步输出）。
-- 零注入、零轮询：前台事件驱动；写入走 `WM_SETTEXT → CBN_EDITCHANGE → WM_COMMAND(IDOK)`，
-  落点以地址栏 UIA 读回比对为准，跳转后恢复用户原文件名。
-- 目录来源（MVP）：仅 Explorer（`IShellWindows`），按前台激活序近似 MRU，排除对话框当前目录。
+- 前台事件触发浮层。跳转走 `WM_SETTEXT → CBN_EDITCHANGE → WM_COMMAND(IDOK)`，读回地址栏校验落点，再恢复用户输入的文件名。
+- 目录来自 Windows 文件资源管理器，按窗口激活顺序排序。资源管理器中打开的当前目录也会列出。目录为空时显示一行提示。
+- 跳转后和点击对话框内部时，列表继续显示。切到其他窗口或按 Esc 时收起，切回时重显。列表收起后再按 Esc，由文件对话框处理。
 
 ## 验收
 
@@ -58,10 +57,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tests\acceptance_test.ps1 -M
   （签名自然排除），旧式 `GetOpenFileName` 不识别（未做 spike）。
 - 失败兜底 UI：只有托盘气泡通知，未实现「路径 + 复制」兜底面板。
 - 忽略规则 / 外置规则 / 快照：未实现，行为全部内置。
-- Esc 取消、点外面取消已实现并经注入输入验证：Esc#1 被低级键盘钩子吞掉、只收浮层（对话框无恙），
-  Esc#2 才到达对话框将其关闭；点外面收起浮层。曾有一个 bug：`install_hooks` 重复安装钩子导致
-  键盘钩子失效，已修复（每种钩子单次安装/隐藏时逐一卸载）。
-- 无 `Ctrl+G` 快捷键（设计 v1 本就不做，交互全靠点击）。
+- 全局 `Ctrl+G` 快捷键列入后续评估。
 
 ## 已知缺口（记录到此，供收敛时处理）
 
@@ -77,9 +73,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tests\acceptance_test.ps1 -M
 
 | 文件 | 层 | 职责 |
 | --- | --- | --- |
-| `src/main.rs` | L0/L5 | 前台事件触发、40ms 重试识别、托盘、消息循环、点击跳转编排 |
-| `src/sources.rs` | L1 | IShellWindows 枚举 + MRU + 去重 + 排除当前目录 |
-| `src/popup.rs` | L2 | 原生 ListView 浮层、位置跟随、Esc / 点外面取消（低级钩子） |
+| `src/main.rs` | L0/L5 | 前台事件触发、40ms 重试识别、托盘、消息循环、点击与自动跳转 |
+| `src/sources.rs` | L1 | 枚举资源管理器目录、按窗口激活排序、合并重复路径 |
+| `src/popup.rs` | L2 | 原生 ListView 浮层、位置跟随、Esc 收起 |
 | `src/dialog.rs` | L3/L4 | 对话框签名识别（Pane 三规则）、写侧消息序列、地址栏校验、恢复文件名 |
 | `src/uia.rs` | — | UIA 只读（地址栏工具栏 Name） |
 | `src/log.rs` | L5 | 一行一条日志（原型阶段记录路径，收敛时脱敏） |

@@ -1,8 +1,10 @@
 # CtrlG
 
-Windows 常驻托盘工具：文件「打开/另存为」对话框出现 → 吸附「当前打开的目录」浮层 → 点击跳转。
-方案全貌 `docs/DESIGN.md`（L0–L5 分层，行为争议以它为准）；对话框类型档案 `docs/dialogs/_index.md`；
-美化阶段目标 `docs/UI.md`（未实现）。
+CtrlG 在 Windows 托盘常驻，帮助「打开 / 另存为」对话框复用资源管理器目录。
+
+接手先查当前进度、验收基线和下一步候选。功能状态、下一步或验收结论变化时同步更新进度页。 [PRD.md](PRD.md)
+
+实现细节按任务查阅。 [整体设计](docs/DESIGN.md) · [对话框类型档案](docs/dialogs/_index.md) · [界面方案](docs/UI.md)
 
 ## 常用命令
 
@@ -15,8 +17,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\verify.ps1          # 
 powershell -NoProfile -ExecutionPolicy Bypass -File tests\acceptance_test.ps1 -Mode save   # 单模式验收（open / savekf 同理）
 ```
 
-改动后必跑 `tools\verify.ps1`——历史踩坑全部固化为回归断言
-（对照表见 `.agents/notes/2026-11-27-mvp开发踩坑与裁决.md` §12）。
+改动后运行 `tools\verify.ps1`。本机工作区的历史问题与用例对照见 `.agents/notes/2026-11-27-mvp开发踩坑与裁决.md` §12。
 
 ## 大局架构
 
