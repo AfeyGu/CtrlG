@@ -50,6 +50,12 @@ function Press-Key([byte]$Key) {
     [W]::keybd_event($Key, 0, 0, [UIntPtr]::Zero)
     [W]::keybd_event($Key, 0, 2, [UIntPtr]::Zero)
 }
+function Get-ListTop([IntPtr]$Popup) {
+    if ($Popup -eq [IntPtr]::Zero) { return 0 }
+    $title = [W]::Title($Popup)
+    if ($title -match 'top=(\d+)') { return [int]$Matches[1] }
+    return 0
+}
 function Wait-Until([scriptblock]$Condition, [int]$TimeoutMs = 3000) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
     do {
@@ -188,7 +194,9 @@ for ($i = 0; $i -lt $items.Count; $i++) {
 Check '浮层列表含目标目录（日志解析）' ($idx -ge 0 -and $rowH -gt 0) "[$($popLine -replace '\s+', ' ')]"
 if ($idx -lt 0 -or $rowH -le 0) { Finish 1 }
 try {
-    Click-DirectoryRow (Get-DirectoryList $popup) $idx $rowH
+    $list = Get-DirectoryList $popup
+    $topRow = Scroll-DirectoryRow $list $idx $rowH { Get-ListTop $popup }
+    Click-DirectoryRow $list $idx $rowH $topRow
 } catch {
     Check '点选列表目录' $false $_.Exception.Message
     Finish 1
@@ -265,7 +273,9 @@ for ($i = 0; $i -lt $items3.Count; $i++) {
 }
 if ($idx3 -ge 0 -and $rowH3 -gt 0 -and [W]::IsWindowVisible($popup)) {
     try {
-        Click-DirectoryRow (Get-DirectoryList $popup) $idx3 $rowH3
+        $list3 = Get-DirectoryList $popup
+        $top3 = Scroll-DirectoryRow $list3 $idx3 $rowH3 { Get-ListTop $popup }
+        Click-DirectoryRow $list3 $idx3 $rowH3 $top3
     } catch {
         Check '原地再点' $false $_.Exception.Message
         Finish 1

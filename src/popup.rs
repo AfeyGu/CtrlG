@@ -20,35 +20,38 @@ use windows::Win32::UI::Controls::{
     LVS_OWNERDRAWFIXED, LVS_REPORT, LVS_SHOWSELALWAYS, LVS_SINGLESEL, MEASUREITEMSTRUCT, NMHDR,
     NMITEMACTIVATE, NM_CLICK, ODT_LISTVIEW, WM_MOUSELEAVE,
 };
-use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE,
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetDlgItem,
-    GetWindowLongPtrW, GetWindowRect, IsIconic, SendMessageW, SetWindowLongPtrW, SetWindowPos,
-    SetWindowsHookExW, ShowWindow, UnhookWindowsHookEx, EVENT_OBJECT_LOCATIONCHANGE, GWLP_USERDATA,
-    HMENU, KBDLLHOOKSTRUCT, MA_NOACTIVATE, SM_CXVSCROLL, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE,
-    SW_SHOWNOACTIVATE, WH_KEYBOARD_LL, WINDOW_STYLE, WINEVENT_OUTOFCONTEXT, WM_DRAWITEM,
-    WM_ERASEBKGND, WM_KEYDOWN, WM_MEASUREITEM, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_NCDESTROY, WM_NOTIFY, WM_PAINT, WM_SETREDRAW, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE,
-    WM_SYSKEYDOWN, WM_VSCROLL, WS_CHILD, WS_CLIPCHILDREN, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+    GetParent, GetWindowLongPtrW, GetWindowRect, IsIconic, SendMessageW, SetWindowLongPtrW,
+    SetWindowPos, SetWindowTextW, SetWindowsHookExW, ShowWindow, UnhookWindowsHookEx,
+    EVENT_OBJECT_LOCATIONCHANGE, GWLP_USERDATA, HMENU, KBDLLHOOKSTRUCT, MA_NOACTIVATE, STYLESTRUCT,
+    SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, WHEEL_DELTA, WH_KEYBOARD_LL,
+    WINDOW_STYLE, WINEVENT_OUTOFCONTEXT, WM_DRAWITEM, WM_ERASEBKGND, WM_KEYDOWN, WM_MEASUREITEM,
+    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_NOTIFY, WM_PAINT, WM_SETREDRAW,
+    WM_SETTINGCHANGE, WM_STYLECHANGING, WM_SYSCOLORCHANGE, WM_SYSKEYDOWN, WS_CHILD,
+    WS_CLIPCHILDREN, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+    WS_VSCROLL,
 };
 
 use crate::{app, HideReason};
 
 pub const POPUP_CLASS: &str = "CtrlGListWnd";
 const LIST_ID: i32 = 1;
-const MAX_VISIBLE_ROWS: usize = 10;
-const PANEL_WIDTH: i32 = 480;
+const MAX_VISIBLE_ROWS: usize = 5;
+const PANEL_WIDTH: i32 = 440;
 const GAP: i32 = 8;
 
 pub struct Popup {
     pub hwnd: HWND,
     lv: HWND,
     size: (i32, i32),
+    /// 当前窗口首行在完整目录列表中的位置。
+    pub top: usize,
     pub items: Vec<String>,
     pub dialog: isize,
     pub pid: u32,
@@ -105,7 +108,7 @@ pub unsafe extern "system" fn popup_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
             if notification.idFrom == LIST_ID as usize && notification.code == NM_CLICK {
                 let click = &*(lp.0 as *const NMITEMACTIVATE);
                 if let Some(row) = row_at(notification.hwndFrom, click.ptAction) {
-                    crate::on_item_click(row);
+                    crate::on_item_click((*style).top + row);
                 }
                 return LRESULT(0);
             }
@@ -144,11 +147,30 @@ unsafe extern "system" fn list_proc(
     if msg == WM_NCDESTROY {
         let _ = RemoveWindowSubclass(lv, Some(list_proc), id);
     }
+    if msg == WM_STYLECHANGING && lp.0 != 0 {
+        // 列表在内容超出时会自己加回纵向滚动条样式，这里直接拦下。
+        let change = &mut *(lp.0 as *mut STYLESTRUCT);
+        change.styleNew &= !WS_VSCROLL.0;
+    }
+    if msg == WM_MOUSEWHEEL {
+        let style = appearance(HWND(parent as *mut _));
+        if !style.is_null() {
+            let notches = ((wp.0 >> 16) as i16) as i32 / WHEEL_DELTA as i32;
+            let max_top = (*style).items.len().saturating_sub((*style).rows);
+            let top = ((*style).top as i32 - notches).clamp(0, max_top as i32) as usize;
+            if top != (*style).top {
+                (*style).top = top;
+                show_window(lv, style);
+                crate::log::log(
+                    "滚动",
+                    &format!("顶部={} 共{}项", (*style).top, (*style).items.len()),
+                );
+            }
+            return LRESULT(1); // 自己滚动，不再让列表处理滚轮
+        }
+    }
     let result = DefSubclassProc(lv, msg, wp, lp);
-    if matches!(
-        msg,
-        WM_MOUSEMOVE | WM_MOUSELEAVE | WM_MOUSEWHEEL | WM_VSCROLL
-    ) {
+    if matches!(msg, WM_MOUSEMOVE | WM_MOUSELEAVE) {
         let style = appearance(HWND(parent as *mut _));
         if style.is_null() {
             return result;
@@ -219,6 +241,7 @@ unsafe fn ensure(app: &mut crate::App) {
         hwnd,
         lv: HWND::default(),
         size: (0, 0),
+        top: 0,
         items: Vec::new(),
         dialog: 0,
         pid: 0,
@@ -328,6 +351,9 @@ pub unsafe fn show(app: &mut crate::App, dialog: isize, pid: u32, tid: u32, item
         }
     }
     let changed = !p.visible || p.dialog != dialog || p.items != items;
+    if p.items != items || p.dialog != dialog {
+        p.top = 0;
+    }
     p.dialog = dialog;
     p.pid = pid;
     p.tid = tid;
@@ -350,6 +376,32 @@ pub unsafe fn show(app: &mut crate::App, dialog: isize, pid: u32, tid: u32, item
             dpi
         ),
     );
+}
+
+/// 按当前滚动位置把窗口内的行写进列表。
+unsafe fn show_window(lv: HWND, style: *mut Appearance) {
+    let style = &mut *style;
+    let end = (style.top + style.rows).min(style.items.len());
+    let visible = style.items.get(style.top..end).unwrap_or_default();
+    style.paths = visible.to_vec();
+    style.hover = None;
+    fill_items(lv, visible);
+    let _ = InvalidateRect(Some(lv), None, true);
+    publish_state(GetParent(lv).unwrap_or_default(), style);
+}
+
+/// 把顶部位置和窗口行数写进窗口标题，便于验收在不碰内部状态的情况下核对。
+unsafe fn publish_state(hwnd: HWND, style: &Appearance) {
+    let text: Vec<u16> = format!(
+        "CtrlG top={} rows={} total={}",
+        style.top,
+        style.rows,
+        style.items.len()
+    )
+    .encode_utf16()
+    .chain([0])
+    .collect();
+    let _ = SetWindowTextW(hwnd, PCWSTR(text.as_ptr()));
 }
 
 unsafe fn fill_items(lv: HWND, items: &[String]) {
@@ -404,7 +456,7 @@ pub unsafe fn hide(app: &mut crate::App, reason: HideReason) {
     crate::log::log("隐藏", &format!("{:?}", reason));
 }
 
-fn placement(frame: RECT, work: RECT, dpi: u32, items: usize) -> RECT {
+fn placement(frame: RECT, work: RECT, dpi: u32, items: usize) -> (RECT, usize) {
     let gap = px(GAP, dpi);
     let padding = 2 * px(INSET, dpi);
     let row = px(ROW_HEIGHT, dpi);
@@ -412,11 +464,20 @@ fn placement(frame: RECT, work: RECT, dpi: u32, items: usize) -> RECT {
     let width = px(PANEL_WIDTH, dpi).min(work.right - work.left);
     let below = (work.bottom - frame.bottom - gap).max(0);
     let above = (frame.top - work.top - gap).max(0);
-    let opens_below = below >= padding + row * limit || below >= above;
+    // 优先选能完整放下全部可见行的一侧，避免对话框贴边时只露出两三行。
+    let needed = padding + row * limit;
+    let opens_below = if below >= needed {
+        true
+    } else if above >= needed {
+        false
+    } else {
+        below >= above
+    };
     let available = if opens_below { below } else { above };
     let rows = ((available - padding) / row).clamp(1, limit);
     let height = (padding + rows * row).min(work.bottom - work.top);
-    let x = ((frame.left + frame.right - width) / 2).clamp(work.left, work.right - width);
+    // 右边缘对齐对话框右边缘，不动对话框左下的文件名区域。
+    let x = (frame.right - width).clamp(work.left, work.right - width);
     // 最大化的对话框上下可能都只剩间隙，把最小浮层放到工作区上方，避开底部文件名。
     let anchor = if available < padding + row {
         work.top
@@ -426,12 +487,13 @@ fn placement(frame: RECT, work: RECT, dpi: u32, items: usize) -> RECT {
         frame.top - gap - height
     };
     let y = anchor.clamp(work.top, work.bottom - height);
-    RECT {
+    let bounds = RECT {
         left: x,
         top: y,
         right: x + width,
         bottom: y + height,
-    }
+    };
+    (bounds, rows as usize)
 }
 
 /// 放置浮层并同步列表视口。跨屏时重建列表，以便重新量出对应 DPI 的固定行高。
@@ -458,7 +520,8 @@ unsafe fn place(popup: &mut Popup, content_changed: bool) -> bool {
         return false;
     }
     let dpi = GetDpiForWindow(dialog).max(96);
-    let bounds = placement(frame, info.rcWork, dpi, popup.items.len());
+    let (bounds, rows) = placement(frame, info.rcWork, dpi, popup.items.len());
+    let max_top = popup.items.len().saturating_sub(rows);
     let size = (bounds.right - bounds.left, bounds.bottom - bounds.top);
     let style = appearance(popup.hwnd);
     let dpi_changed = (*style).dpi != dpi;
@@ -497,33 +560,23 @@ unsafe fn place(popup: &mut Popup, content_changed: bool) -> bool {
         };
         popup.lv = lv;
     }
-    if resized || new_list || content_changed {
+    if resized || new_list || content_changed || popup.top.min(max_top) != popup.top {
         let lv = popup.lv;
         let inset = px(INSET, dpi);
         let width = (size.0 - 2 * inset).max(1);
         let height = (size.1 - 2 * inset).max(1);
-        let scrolls = popup.items.len() as i64 * i64::from(px(ROW_HEIGHT, dpi)) > i64::from(height);
-        let scrollbar = if scrolls {
-            GetSystemMetricsForDpi(SM_CXVSCROLL, dpi)
-        } else {
-            0
-        };
-        let column_width = (width - scrollbar).max(1);
+        popup.top = popup.top.min(max_top);
+        if new_list || content_changed {
+            (*style).items.clone_from(&popup.items);
+        }
+        (*style).top = popup.top;
+        (*style).rows = rows.max(1);
         SendMessageW(lv, WM_SETREDRAW, Some(WPARAM(0)), None);
         let _ = SetWindowPos(lv, None, inset, inset, width, height, move_flags);
-        if new_list || content_changed {
-            (*style).paths.clone_from(&popup.items);
-            (*style).hover = None;
-            fill_items(lv, &popup.items);
-        }
+        // 只显示窗口内的若干行，靠滚轮换页，列表自身永远不需要滚动条。
+        show_window(lv, style);
+        SendMessageW(lv, LVM_SETCOLUMNWIDTH, None, Some(LPARAM(width as isize)));
         SendMessageW(lv, WM_SETREDRAW, Some(WPARAM(1)), None);
-        // 控件在暂停重绘时尚未计入纵向滚动条，列宽以视口和 DPI 为准。
-        SendMessageW(
-            lv,
-            LVM_SETCOLUMNWIDTH,
-            None,
-            Some(LPARAM(column_width as isize)),
-        );
         let _ = InvalidateRect(Some(lv), None, true);
         let _ = InvalidateRect(Some(hwnd), None, false);
     }

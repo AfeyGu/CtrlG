@@ -119,6 +119,12 @@ function Read-Filename([IntPtr]$Window) {
     $edit = [W]::FindFilename($Window, [W]::GetChildren($Window))
     if ($edit -ne [IntPtr]::Zero) { [W]::ReadText($edit) }
 }
+function Get-ListTop([IntPtr]$Popup) {
+    if ($Popup -eq [IntPtr]::Zero) { return 0 }
+    $title = [W]::Title($Popup)
+    if ($title -match 'top=(\d+)') { return [int]$Matches[1] }
+    return 0
+}
 function Read-Log {
     if (Test-Path $logPath) { Get-Content -LiteralPath $logPath -Encoding UTF8 }
 }
@@ -212,35 +218,25 @@ try {
     $rowHeight = [int]$Matches[1]
     $list = Get-DirectoryList $popup
     $pageSize = [W]::ListViewValue($list, 0x1028, 0) # LVM_GETCOUNTPERPAGE
-    $topIndex = [W]::ListViewValue($list, 0x1027, 0) # LVM_GETTOPINDEX
     $chineseTabs = @($extraTabs | Where-Object { $items -icontains $_ })
     Require ($chineseTabs.Count -eq $extraTabs.Count) "TC 按系统代码页写出的中文目录全部进入候选（$($chineseTabs.Count)/$($extraTabs.Count)）"
-    Require (($items.Count -gt 10) -and ([W]::ListViewValue($list, 0x1004, 0) -eq $items.Count) -and ($topIndex -eq 0) -and ($pageSize -ge 1) -and ($pageSize -le 10)) '长列表保留全部目录，首屏最多显示 10 项'
+    Require (($items.Count -gt 5) -and ([W]::ListViewValue($list, 0x1004, 0) -eq 5) -and ((Get-ListTop $popup) -eq 0) -and ($pageSize -eq 5)) '长列表保留全部目录，首屏显示 5 项'
     $viewport = New-Object RECT
-    Require (([W]::GetClientRect($list, [ref]$viewport)) -and ($viewport.B -eq $pageSize * $rowHeight)) '列表视口正好容纳完整行，无横向滚动条'
+    Require (([W]::GetClientRect($list, [ref]$viewport)) -and ($viewport.B -eq $pageSize * $rowHeight)) '列表视口正好容纳 5 行，没有滚动条占位'
 
-    $pointer = New-Object POINT
-    $pointer.X = $rowHeight
-    $pointer.Y = [int]($rowHeight / 2)
-    if (-not [W]::ClientToScreen($list, [ref]$pointer)) { throw '读取列表位置失败' }
-    [void][W]::SetCursorPos($pointer.X, $pointer.Y)
     $targetIndex = 10
-    [void](Wait-For {
-        $script:topIndex = [W]::ListViewValue($list, 0x1027, 0)
-        if ($topIndex -gt 0 -and $targetIndex -ge $topIndex -and $targetIndex -lt ($topIndex + $pageSize)) { return $true }
-        $wheel = if ($topIndex -gt $targetIndex) { 120 } else { -120 }
-        [W]::mouse_event(0x0800, 0, 0, $wheel, [UIntPtr]::Zero)
-    } '滚轮把第 11 项滚入视口' 4)
+    $scrolled = Scroll-DirectoryRow $list $targetIndex $rowHeight { Get-ListTop $popup }
+    Require ($scrolled -gt 0) "滚轮换页后顶部移动到第 $($scrolled + 1) 项"
     Require ([W]::GetForegroundWindow() -eq $dialog) '滚动列表时对话框保持前台'
 
     $jumpTarget = $items[$targetIndex]
     $after = @(Read-Log).Count
-    Click-DirectoryRow $list $targetIndex $rowHeight
+    Click-DirectoryRow $list $targetIndex $rowHeight $scrolled
     $items = @(Folder-List $after)
     $manual = Read-Log | Select-Object -Skip $after | Where-Object { $_ -match '\[成功\]' } | Select-Object -Last 1
-    Require ($manual -and $manual.TrimEnd('\').EndsWith($jumpTarget, [StringComparison]::OrdinalIgnoreCase)) '点选第 11 项成功跳转并刷新列表'
+    Require ($manual -and $manual.TrimEnd('\').EndsWith($jumpTarget, [StringComparison]::OrdinalIgnoreCase)) '点选滚到窗口内的第 11 项成功跳转并刷新列表'
     Require (([W]::GetForegroundWindow() -eq $dialog) -and ([W]::IsWindowVisible($dialog)) -and ((Read-Filename $dialog) -eq '报价.xlsx')) '滚动点选后对话框仍打开并保留文件名'
-    Require ([W]::ListViewValue($list, 0x1027, 0) -eq $topIndex) '同一目录列表刷新后保留滚动位置'
+    Require ((Get-ListTop $popup) -eq $scrolled) '同一目录列表刷新后保留滚动位置'
     Require-ExportTargets $after '点选刷新时'
 
     $after = @(Read-Log).Count

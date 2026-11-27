@@ -107,19 +107,33 @@ function Get-DirectoryList([IntPtr]$Popup) {
     return $list
 }
 
-function Click-DirectoryRow([IntPtr]$List, [int]$Index, [int]$RowHeight) {
-    $topIndex = [W]::ListViewValue($List, 0x1027, 0) # LVM_GETTOPINDEX
-    $pageSize = [W]::ListViewValue($List, 0x1028, 0) # LVM_GETCOUNTPERPAGE
-    if ($Index -lt $topIndex -or $Index -ge ($topIndex + $pageSize)) {
-        if (-not [W]::ListViewValue($List, 0x1013, $Index)) { throw '目标行无效' } # LVM_ENSUREVISIBLE
-        $topIndex = [W]::ListViewValue($List, 0x1027, 0)
-    }
+function Click-DirectoryRow([IntPtr]$List, [int]$Index, [int]$RowHeight, [int]$Top) {
     $bounds = New-Object RECT
-    $point = New-Object POINT
     if (-not [W]::GetClientRect($List, [ref]$bounds)) { throw '读取列表客户区失败' }
+    $row = $Index - $Top
+    if ($row -lt 0 -or ($row + 1) * $RowHeight -gt $bounds.B) { throw "目标行不在列表窗口内（第 $Index 项，顶部 $Top）" }
+    $point = New-Object POINT
     $point.X = [int]($bounds.R / 2)
-    $point.Y = [int](($Index - $topIndex + 0.5) * $RowHeight)
-    if ($point.Y -lt 0 -or $point.Y -ge $bounds.B) { throw '目标行超出列表客户区' }
+    $point.Y = [int](($row + 0.5) * $RowHeight)
     if (-not [W]::ClientToScreen($List, [ref]$point)) { throw '读取列表位置失败' }
     Click-At $point.X $point.Y
+}
+
+function Scroll-DirectoryRow([IntPtr]$List, [int]$Index, [int]$RowHeight, [scriptblock]$Top) {
+    for ($attempt = 0; $attempt -lt 24; $attempt++) {
+        $current = [int](& $Top)
+        $rows = [W]::ListViewValue($List, 0x1028, 0) # LVM_GETCOUNTPERPAGE
+        if ($Index -ge $current -and $Index -lt ($current + $rows)) { return $current }
+        $bounds = New-Object RECT
+        if (-not [W]::GetClientRect($List, [ref]$bounds)) { throw '读取列表客户区失败' }
+        $point = New-Object POINT
+        $point.X = [int]($bounds.R / 2)
+        $point.Y = [int]($bounds.B / 2)
+        if (-not [W]::ClientToScreen($List, [ref]$point)) { throw '读取列表位置失败' }
+        [void][W]::SetCursorPos($point.X, $point.Y)
+        $notch = if ($Index -lt $current) { 120 } else { -120 }
+        [W]::mouse_event(0x0800, 0, 0, $notch, [UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 120
+    }
+    throw "无法把第 $Index 项滚入列表窗口（顶部 $current，窗口 $rows 行）"
 }

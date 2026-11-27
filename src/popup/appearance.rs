@@ -1,15 +1,18 @@
 //! 原生目录浮层的配色、字体和绘制。尺寸以 96 DPI 为基准。
 
+use std::sync::OnceLock;
+
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateFontW, DeleteObject, DrawFocusRect, DrawTextW, EndPaint, FillRect,
-    GetStockObject, GetSysColor, Polyline, RestoreDC, RoundRect, SaveDC, SelectObject, SetBkMode,
-    SetDCBrushColor, SetDCPenColor, SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
-    COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_WINDOW, COLOR_WINDOWTEXT, DC_BRUSH, DC_PEN,
-    DEFAULT_CHARSET, DEFAULT_PITCH, DRAW_TEXT_FORMAT, DT_END_ELLIPSIS, DT_NOPREFIX,
-    DT_PATH_ELLIPSIS, DT_SINGLELINE, DT_VCENTER, HBRUSH, HDC, HFONT, HGDIOBJ, HOLLOW_BRUSH,
-    NULL_PEN, OUT_DEFAULT_PRECIS, PAINTSTRUCT, TRANSPARENT,
+    BeginPaint, CreateFontW, DeleteObject, DrawFocusRect, DrawTextW, EndPaint, EnumFontFamiliesExW,
+    FillRect, GetDC, GetStockObject, GetSysColor, Polyline, ReleaseDC, RestoreDC, RoundRect,
+    SaveDC, SelectObject, SetBkMode, SetDCBrushColor, SetDCPenColor, SetTextColor,
+    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_WINDOW,
+    COLOR_WINDOWTEXT, DC_BRUSH, DC_PEN, DEFAULT_CHARSET, DEFAULT_PITCH, DRAW_TEXT_FORMAT,
+    DT_END_ELLIPSIS, DT_NOPREFIX, DT_PATH_ELLIPSIS, DT_SINGLELINE, DT_VCENTER, HBRUSH, HDC, HFONT,
+    HGDIOBJ, HOLLOW_BRUSH, LOGFONTW, NULL_PEN, OUT_DEFAULT_PRECIS, PAINTSTRUCT, TEXTMETRICW,
+    TRANSPARENT,
 };
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
@@ -19,7 +22,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 pub(super) const INSET: i32 = 4;
-pub(super) const ROW_HEIGHT: i32 = 40;
+pub(super) const ROW_HEIGHT: i32 = 36;
 pub(super) const PANEL_RADIUS: i32 = 8;
 
 pub(super) fn px(dip: i32, dpi: u32) -> i32 {
@@ -81,7 +84,7 @@ impl Palette {
         let [surface, title, detail, outline, hover, selected] = if dark {
             [0x1c1c20, 0xf1f1f5, 0xb2b7c5, 0x41434d, 0x2a2c35, 0x323d53]
         } else {
-            [0xf6f6f8, 0x25262d, 0x515b6d, 0xd5d8e0, 0xeceef4, 0xe0e8f7]
+            [0xf6f6f8, 0x1f2027, 0x515b6d, 0xd5d8e0, 0xeceef4, 0xe0e8f7]
         }
         .map(colorref);
         Self {
@@ -104,6 +107,10 @@ const fn colorref(rgb: u32) -> COLORREF {
 pub(super) struct Appearance {
     pub dpi: u32,
     pub colors: Palette,
+    /// 完整目录列表与当前窗口首行，供滚轮和点击换算。
+    pub items: Vec<String>,
+    pub top: usize,
+    pub rows: usize,
     pub paths: Vec<String>,
     pub hover: Option<usize>,
     title_font: HFONT,
@@ -115,9 +122,12 @@ impl Appearance {
         Self {
             dpi,
             colors: Palette::system(),
+            items: Vec::new(),
+            top: 0,
+            rows: 0,
             paths: Vec::new(),
             hover: None,
-            title_font: font(px(14, dpi), 600),
+            title_font: font(px(14, dpi), 400),
             detail_font: font(px(12, dpi), 400),
         }
     }
@@ -294,8 +304,62 @@ unsafe fn text(
     );
 }
 
+/// 字体优先级：现代无衬线在前，缺字时回退到系统自带字体。
+const FAMILIES: [&str; 5] = [
+    "HarmonyOS Sans SC",
+    "MiSans",
+    "Noto Sans SC",
+    "Microsoft YaHei UI",
+    "Segoe UI",
+];
+
+fn installed_families() -> std::collections::HashSet<String> {
+    unsafe extern "system" fn visit(
+        log: *const LOGFONTW,
+        _metrics: *const TEXTMETRICW,
+        _kind: u32,
+        data: LPARAM,
+    ) -> i32 {
+        let name = &(*log).lfFaceName;
+        let len = name.iter().position(|c| *c == 0).unwrap_or(name.len());
+        if len > 0 {
+            let family = String::from_utf16_lossy(&name[..len]).to_lowercase();
+            (*(data.0 as *mut std::collections::HashSet<String>)).insert(family);
+        }
+        1
+    }
+    let mut families = std::collections::HashSet::new();
+    unsafe {
+        let dc = GetDC(None);
+        let mut filter = LOGFONTW::default();
+        filter.lfCharSet = DEFAULT_CHARSET;
+        let _ = EnumFontFamiliesExW(
+            dc,
+            &filter,
+            Some(visit),
+            LPARAM(&mut families as *mut _ as isize),
+            0,
+        );
+        ReleaseDC(None, dc);
+    }
+    families
+}
+
+fn family() -> &'static [u16] {
+    static FAMILY: OnceLock<Vec<u16>> = OnceLock::new();
+    FAMILY.get_or_init(|| {
+        let installed = installed_families();
+        let chosen = FAMILIES
+            .iter()
+            .find(|candidate| installed.contains(&candidate.to_lowercase()))
+            .copied()
+            .unwrap_or("Segoe UI");
+        crate::log::log("字体", chosen);
+        chosen.encode_utf16().chain([0]).collect()
+    })
+}
+
 unsafe fn font(height: i32, weight: i32) -> HFONT {
-    let family: PCWSTR = w!("Microsoft YaHei UI");
     CreateFontW(
         -height,
         0,
@@ -310,6 +374,6 @@ unsafe fn font(height: i32, weight: i32) -> HFONT {
         CLIP_DEFAULT_PRECIS,
         CLEARTYPE_QUALITY,
         DEFAULT_PITCH.0 as u32,
-        family,
+        PCWSTR(family().as_ptr()),
     )
 }
