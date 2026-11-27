@@ -20,7 +20,8 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, GetClassNameW, GetDlgCtrlID, GetDlgItem, GetParent, IsWindow, IsWindowVisible,
-    SendMessageTimeoutW, SMTO_ABORTIFHUNG, SMTO_BLOCK, WM_GETTEXT, WM_GETTEXTLENGTH, WM_SETTEXT,
+    SendMessageTimeoutW, SetForegroundWindow, SMTO_ABORTIFHUNG, SMTO_BLOCK, WM_GETTEXT,
+    WM_GETTEXTLENGTH, WM_SETTEXT,
 };
 
 use crate::{pump, uia};
@@ -299,6 +300,9 @@ pub unsafe fn jump(
             return JumpOutcome::SendFail("恢复原文件名失败".into());
         }
     }
+    // 恢复对话框前台（Pane Jump 同款）：点击浮层会把激活沿 owner 链转移走，
+    // 不拉回则用户点完浮层无法直接继续输入文件名，浮层也无法常驻重显
+    let _ = SetForegroundWindow(dialog);
     // 落点校验已在阶段一完成（地址栏读回比对，DESIGN.md 5.3）
     JumpOutcome::Success
 }

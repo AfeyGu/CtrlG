@@ -22,7 +22,7 @@ use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, EVENT_OBJECT_LOCATIONCHANGE, GetCursorPos,
-    GetSystemMetrics, GetWindowRect, IsIconic, IsWindow, KBDLLHOOKSTRUCT, MSLLHOOKSTRUCT,
+    GetSystemMetrics, GetWindowRect, IsIconic, KBDLLHOOKSTRUCT, MSLLHOOKSTRUCT,
     SendMessageW, SetWindowsHookExW, SetWindowPos, ShowWindow, UnhookWindowsHookEx, WH_KEYBOARD_LL,
     WH_MOUSE_LL, WINDOW_STYLE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_NCLBUTTONDOWN, WM_NOTIFY,
     WM_RBUTTONDOWN, WM_SETFONT, WM_SYSKEYDOWN, WINEVENT_OUTOFCONTEXT, WS_CHILD, WS_EX_NOACTIVATE,
@@ -211,17 +211,8 @@ pub unsafe fn show(app: &mut crate::App, dialog: isize, pid: u32, tid: u32, item
         p.lv
     };
     // 填充列表
-    SendMessageW(lv, LVM_DELETEALLITEMS, Some(WPARAM(0)), Some(LPARAM(0)));
     let texts: Vec<String> = app.popup.as_ref().map(|p| p.items.clone()).unwrap_or_default();
-    for (i, s) in texts.iter().enumerate() {
-        let mut b: Vec<u16> = s.encode_utf16().collect();
-        b.push(0);
-        let mut it = LVITEMW::default();
-        it.mask = LVIF_TEXT;
-        it.iItem = i as i32;
-        it.pszText = PWSTR(b.as_mut_ptr());
-        SendMessageW(lv, LVM_INSERTITEMW, Some(WPARAM(0)), Some(LPARAM(&mut it as *mut _ as isize)));
-    }
+    fill_items(lv, &texts);
     // 行高与窗口尺寸
     let mut rc = RECT::default();
     rc.left = LVIR_BOUNDS as i32;
@@ -251,33 +242,64 @@ pub unsafe fn show(app: &mut crate::App, dialog: isize, pid: u32, tid: u32, item
 }
 
 /// 已隐藏但会话仍活：重新定位并显示（前台回到对话框）。
-pub unsafe fn reshow(app: &mut crate::App) {
-    ensure(app);
-    let (dialog, n) = {
-        let Some(p) = app.popup.as_ref() else { return };
-        (p.dialog, p.items.len())
-    };
-    if !IsWindow(Some(HWND(dialog as *mut _))).as_bool() || n == 0 {
+/// 填充列表：空列表时显示单行空态（点击无操作——on_item_click 按 items 长度判定越界）。
+unsafe fn fill_items(lv: HWND, items: &[String]) {
+    SendMessageW(lv, LVM_DELETEALLITEMS, Some(WPARAM(0)), Some(LPARAM(0)));
+    if items.is_empty() {
+        let mut b: Vec<u16> = "没有打开的文件夹窗口".encode_utf16().collect();
+        b.push(0);
+        let mut it = LVITEMW::default();
+        it.mask = LVIF_TEXT;
+        it.iItem = 0;
+        it.pszText = PWSTR(b.as_mut_ptr());
+        SendMessageW(lv, LVM_INSERTITEMW, Some(WPARAM(0)), Some(LPARAM(&mut it as *mut _ as isize)));
         return;
     }
-    let lv = app.popup.as_ref().map(|p| p.lv).unwrap_or_default();
+    for (i, s) in items.iter().enumerate() {
+        let mut b: Vec<u16> = s.encode_utf16().collect();
+        b.push(0);
+        let mut it = LVITEMW::default();
+        it.mask = LVIF_TEXT;
+        it.iItem = i as i32;
+        it.pszText = PWSTR(b.as_mut_ptr());
+        SendMessageW(lv, LVM_INSERTITEMW, Some(WPARAM(0)), Some(LPARAM(&mut it as *mut _ as isize)));
+    }
+}
+
+/// 会话存活期间的列表刷新（跳转后/重聚焦前调用）：
+/// 可见时立即重填并按行数重定位；已被用户收起时只备好数据，不复活。
+pub unsafe fn refresh_items(app: &mut crate::App, items: Vec<String>) {
+    let (lv, visible, n, dialog_h) = {
+        let Some(p) = app.popup.as_mut() else { return };
+        let n = items.len();
+        p.items = items;
+        fill_items(p.lv, &p.items);
+        (p.lv, p.visible, n, p.dialog)
+    };
+    if !visible {
+        return;
+    }
     let mut rc = RECT::default();
     rc.left = LVIR_BOUNDS as i32;
     SendMessageW(lv, LVM_GETITEMRECT, Some(WPARAM(0)), Some(LPARAM(&mut rc as *mut _ as isize)));
     let row_h = (rc.bottom - rc.top).max(18);
-    let dpi = GetDpiForWindow(HWND(dialog as *mut _)).max(96);
+    let dpi = GetDpiForWindow(HWND(dialog_h as *mut _)).max(96);
     let scale = dpi as f32 / 96.0;
     let w = ((480.0 * scale).round() as i32).clamp((420.0 * scale) as i32, (640.0 * scale) as i32);
-    let h = (n as i32).min(MAX_VISIBLE_ROWS) * row_h + 8;
+    let h = (n as i32).min(MAX_VISIBLE_ROWS).max(1) * row_h + 8;
+    SendMessageW(
+        lv,
+        LVM_SETCOLUMNWIDTH,
+        Some(WPARAM(0)),
+        Some(LPARAM((w - GetSystemMetrics(SM_CXVSCROLL) - 8) as isize)),
+    );
+    let phwnd = app.popup.as_ref().map(|p| p.hwnd).unwrap_or_default();
+    let _ = SetWindowPos(lv, Some(phwnd), 0, 0, w, h, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER);
     place(app, Some((w, h)));
-    let Some(p) = app.popup.as_mut() else { return };
-    let _ = ShowWindow(p.hwnd, SW_SHOWNOACTIVATE);
-    p.visible = true;
-    install_hooks(p);
 }
 
 pub unsafe fn hide(app: &mut crate::App, reason: HideReason) {
-    let dlg = {
+    {
         let Some(p) = app.popup.as_mut() else { return };
         if p.visible {
             let _ = ShowWindow(p.hwnd, SW_HIDE);
@@ -292,15 +314,9 @@ pub unsafe fn hide(app: &mut crate::App, reason: HideReason) {
         if let Some(h) = p.llk.take() {
             let _ = UnhookWindowsHookEx(h);
         }
-        p.dialog
-    };
-    match reason {
-        HideReason::Esc | HideReason::Outside | HideReason::Jumped => {
-            app.closed.insert(dlg);
-            crate::log::log("隐藏", &format!("{:?}，本对话框不再弹", reason));
-        }
-        _ => crate::log::log("隐藏", &format!("{:?}（重聚焦可再弹）", reason)),
     }
+    // Esc / 点外面 / 失焦只是收起：重聚焦对话框会重新取列表再弹
+    crate::log::log("隐藏", &format!("{:?}", reason));
 }
 
 /// 计算并应用位置：对话框下缘外 8DIP 居中，放不下翻上方。size=None 时仅移动。

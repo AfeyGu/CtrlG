@@ -51,14 +51,11 @@ pub enum HideReason {
     Outside,
     FocusLost,
     DialogGone,
-    Jumped,
 }
 
 pub struct Session {
     pub hwnd: isize,
-    #[allow(dead_code)]
     pub pid: u32,
-    #[allow(dead_code)]
     pub tid: u32,
     pub controls: DlgControls,
 }
@@ -220,16 +217,28 @@ unsafe fn handle_foreground(hwnd: HWND) {
     if app.closed.contains(&h) {
         return;
     }
-    if let Some(s) = &app.session {
-        if s.hwnd == h {
-            // 回到同一对话框：浮层因失焦收起过就重新弹出
-            if let Some(p) = &app.popup {
-                if !p.visible {
-                    crate::popup::reshow(app);
-                }
-            }
-            return;
+    // 会话已服务同一对话框：浮层被收起过就重新取列表再弹（对话框活着列表就活着）
+    let resume = if app.session.as_ref().map(|s| s.hwnd == h).unwrap_or(false) {
+        let visible = app.popup.as_ref().map(|p| p.visible).unwrap_or(false);
+        if !visible {
+            app.session.as_ref().map(|s| (s.pid, s.tid, s.controls.clone()))
+        } else {
+            None
         }
+    } else {
+        None
+    };
+    if app.session.as_ref().map(|s| s.hwnd == h).unwrap_or(false) {
+        if let Some((pid, tid, fc)) = resume {
+            let uia = app.uia.clone().unwrap();
+            let mru = app.mru.clone();
+            let dirs = match dialog::read_current_dir(&uia, &fc.toolbars) {
+                Some(cur) => sources::collect(&mru, Some(&cur)),
+                None => Vec::new(),
+            };
+            popup::show(app, h, pid, tid, dirs);
+        }
+        return;
     }
     // 新对话框：等子控件树就绪（40ms 步进，2s 上限）
     app.pending = Some(Pending { hwnd: h, deadline: Instant::now() + Duration::from_millis(2000) });
@@ -306,13 +315,11 @@ unsafe fn serve_dialog(hwnd: HWND, c: DlgControls) {
         app.closed.insert(h);
         return;
     };
-    // 取目录列表（排除对话框当前目录）
+    // 取目录列表（排除对话框当前目录；空列表照常弹浮层，显示空态一行）
     let mru = app.mru.clone();
     let dirs = sources::collect(&mru, Some(&current));
     if dirs.is_empty() {
-        log::log("无目录", &format!("hwnd={} 当前在 {}，没有可跳目标", dialog::hwnd_str(h), current));
-        app.closed.insert(h);
-        return;
+        log::log("无目录", &format!("hwnd={} 当前在 {}，空态显示", dialog::hwnd_str(h), current));
     }
     // 旧会话让位
     if let Some(old) = &app.session {
@@ -327,18 +334,29 @@ unsafe fn serve_dialog(hwnd: HWND, c: DlgControls) {
 
 // ---------- 点击跳转 ----------
 
+/// 取当前会话的候选目录列表（读回失败 = 空列表 → 空态显示）。
+unsafe fn collect_for(controls: &DlgControls) -> Vec<String> {
+    let Some(uia) = app().uia.clone() else { return Vec::new() };
+    let Some(current) = dialog::read_current_dir(&uia, &controls.toolbars) else { return Vec::new() };
+    let mru = app().mru.clone();
+    sources::collect(&mru, Some(&current))
+}
+
 pub unsafe fn on_item_click(idx: usize) {
     let app = app();
+    if app.busy {
+        return; // 跳转进行中，忽略连点
+    }
     let (path, dlg, uia, controls) = {
         let Some(p) = app.popup.as_ref() else { return };
-        let Some(path) = p.items.get(idx) else { return };
+        let Some(path) = p.items.get(idx) else { return }; // 空态行 idx 越界 → 忽略
         let Some(s) = app.session.as_ref() else { return };
         if s.hwnd != p.dialog {
             return;
         }
         (path.clone(), p.dialog, app.uia.clone().unwrap(), s.controls.clone())
     };
-    popup::hide(app, HideReason::Jumped);
+    // 点击后浮层保留（对话框活着列表就活着），跳转后刷新列表
     app.busy = true;
     let out = dialog::jump(&uia, HWND(dlg as *mut _), &controls, &path);
     app.busy = false;
@@ -360,7 +378,21 @@ pub unsafe fn on_item_click(idx: usize) {
             log::log("疑似成功", &format!("hwnd={} 跳转中对话框已关闭", dialog::hwnd_str(dlg)));
         }
     }
-    app.session = None;
+    // 会话延续：对话框还活着 → 刷新列表；对话框仍是前台则浮层常驻重显（用户语义：
+    // 对话框活着列表就活着；点击瞬间的焦点抖动不算离开），用户已切走则只备数据
+    if IsWindow(Some(HWND(dlg as *mut _))).as_bool() {
+        let dirs = match dialog::resolve(HWND(dlg as *mut _)) {
+            ResolveOutcome::FileDialog(fc) => collect_for(&fc),
+            _ => Vec::new(),
+        };
+        let is_fg = GetForegroundWindow().0 as isize == dlg;
+        let (pid, tid) = app.session.as_ref().map(|s| (s.pid, s.tid)).unwrap_or((0, 0));
+        if is_fg {
+            popup::show(app, dlg, pid, tid, dirs);
+        } else {
+            popup::refresh_items(app, dirs);
+        }
+    }
 }
 
 unsafe fn balloon(text: &str) {

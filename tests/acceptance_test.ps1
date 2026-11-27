@@ -117,6 +117,7 @@ function Finish([int]$code) {
     try { if ($script:explorerItem) { $script:explorerItem.Quit() } } catch { }
     if ($script:ctrlg) { Get-Process -Id $script:ctrlg.Id -ErrorAction SilentlyContinue | Stop-Process -Force }
     if ($script:hostProc) { Get-Process -Id $script:hostProc.Id -ErrorAction SilentlyContinue | Stop-Process -Force }
+    if ($script:hostProc2) { Get-Process -Id $script:hostProc2.Id -ErrorAction SilentlyContinue | Stop-Process -Force }
     $fails = 0; foreach ($r in $script:results) { if ($r -like 'FAIL*') { $fails++ } }
     $summary = "$fails 项失败"; if ($fails -eq 0) { $summary = '全部通过' }
     Write-Host ''
@@ -264,6 +265,12 @@ if ($Mode -ne 'open') {
     Check '用户文件名保留' $nameKept "框内: '$boxFinal'"
 }
 
+# 跳转后浮层保留（用户语义：对话框活着，列表就一直显示）
+Start-Sleep -Milliseconds 400
+$keptVisible = $false
+[void][W]::EnumWindows({ param($h, $l) if ([W]::Class($h) -eq 'CtrlGListWnd' -and [W]::IsWindowVisible($h)) { $script:keptVisible = $true }; return $true }, [IntPtr]::Zero)
+Check '跳转后浮层保留' $keptVisible
+
 # ---------- 8. 误提交哨兵 ----------
 $after = Get-ChildItem $target -ErrorAction SilentlyContinue | ForEach-Object Name
 $noSubmit = (($after -join '|') -eq 'keep.txt')
@@ -285,7 +292,46 @@ if (Test-Path $resultFile) { $hostLine = Get-Content $resultFile -Raw }
 $hostCancel = $hostLine -match 'ShowDialog=Cancel'
 Check '宿主收到 Cancel（未触发保存）' $hostCancel ($hostLine.Trim())
 
-# ---------- 10. CtrlG 日志 ----------
+# ---------- 10. 空态：关掉测试开的 Explorer 窗口，再弹一次对话框 ----------
+try { $explorerItem.Quit() } catch { }
+Start-Sleep -Milliseconds 800
+$hostProc2 = Start-Process powershell -ArgumentList '-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $PSScriptRoot 'dialog_host.ps1'), '-Mode', $Mode -PassThru -WindowStyle Hidden
+$dialog2 = [IntPtr]::Zero
+$deadline = (Get-Date).AddSeconds(15)
+while ((Get-Date) -lt $deadline -and $dialog2 -eq [IntPtr]::Zero) {
+    $founds = New-Object System.Collections.Generic.List[IntPtr]
+    [void][W]::EnumWindows({ param($h, $l) if ([W]::Class($h) -eq '#32770' -and [W]::IsWindowVisible($h)) { $founds.Add($h) }; return $true }, [IntPtr]::Zero)
+    foreach ($h in $founds) {
+        [uint32]$pid2 = 0; [void][W]::GetWindowThreadProcessId($h, [ref]$pid2)
+        if ($pid2 -eq $hostProc2.Id -and [W]::Title($h) -eq $dialogTitle) {
+            $cs2 = [W]::GetChildren($h)
+            if ([W]::FindFilename($h, $cs2) -ne [IntPtr]::Zero) { $dialog2 = $h; break }
+        }
+    }
+    if ($dialog2 -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 200 }
+}
+if ($dialog2 -ne [IntPtr]::Zero) {
+    if ([W]::GetForegroundWindow() -ne $dialog2) { [void][W]::SetForegroundWindow($dialog2) }
+    Start-Sleep -Seconds 3
+    $emptyVisible = $false
+    [void][W]::EnumWindows({ param($h, $l) if ([W]::Class($h) -eq 'CtrlGListWnd' -and [W]::IsWindowVisible($h)) { $script:emptyVisible = $true }; return $true }, [IntPtr]::Zero)
+    Check '二弹浮层照常出现' $emptyVisible
+    # 本机无其他 Explorer 窗口时应为空态（一行提示，点击无操作）
+    $logNow2 = Get-Content $ctrlgLog -Raw -Encoding UTF8
+    $delta2 = if ($logNow2.Length -gt $logBefore.Length) { $logNow2.Substring($logBefore.Length) } else { $logNow2 }
+    if ($delta2 -match '弹出 0 项') {
+        Check '空态一行显示（无目录时浮层不消失）' $emptyVisible "日志: 弹出 0 项"
+    } else {
+        Write-Host 'NOTE  空态判据跳过（本机还开着其他 Explorer 窗口，列表非空）'
+    }
+    [void][W]::PostMessageW($dialog2, 0x0010, [UIntPtr]::Zero, [IntPtr]::Zero)
+    $hostProc2.WaitForExit(8000) | Out-Null
+} else {
+    Get-Process -Id $hostProc2.Id -ErrorAction SilentlyContinue | Stop-Process -Force
+    Write-Host 'NOTE  二弹对话框未找到（跳过空态断言）'
+}
+
+# ---------- 11. CtrlG 日志 ----------
 $logNew = ''
 if (Test-Path $ctrlgLog) { $logNew = Get-Content $ctrlgLog -Raw -Encoding UTF8 }
 $delta = ''
