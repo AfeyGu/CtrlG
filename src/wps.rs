@@ -64,8 +64,17 @@ pub fn jump(uia: &IUIAutomation, dialog: HWND, target: &str) -> JumpOutcome {
     key(0x0D);
     std::thread::sleep(std::time::Duration::from_millis(700));
 
-    let landed = read_breadcrumb(uia, dialog);
-    if landed.as_deref().map(dialog::norm) == Some(dialog::norm(target)) {
+    // 导航确认：WPS 有时要 1s 以上才更新面包屑，最多轮询 4 次
+    let want = dialog::norm(target);
+    let mut landed: Option<String> = None;
+    for _ in 0..4 {
+        landed = read_breadcrumb(uia, dialog);
+        if landed.as_deref().map(dialog::norm) == Some(want.clone()) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    if landed.as_deref().map(dialog::norm) == Some(want) {
         // WPS 自己会还原文件名；这里兜底写回一次（读不到原值时跳过）
         if !original.is_empty() {
             if let Some(edit) = uia::find_by_class(uia, dialog.0 as isize, FILENAME_CLASS) {
@@ -74,24 +83,41 @@ pub fn jump(uia: &IUIAutomation, dialog: HWND, target: &str) -> JumpOutcome {
         }
         JumpOutcome::Success
     } else if unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(dialog)).as_bool() } {
+        crate::log::log(
+            "WPS",
+            &format!("导航未确认：读到 {:?}，目标 {}", landed, target),
+        );
         JumpOutcome::NotConsumed
     } else {
         JumpOutcome::DialogGone
     }
 }
 
-/// 云端模式 → 本地模式：点侧边栏可点条目（高 36px 的那几项，第 6 项是「此电脑」）。
+/// 云端模式 → 本地模式：按侧边栏条目的 UIA 矩形逐个试（前两项是云盘，跳过），
+/// 以「面包屑出现」为成功判据。这样不依赖固定索引与 DPI。
 fn switch_to_local(uia: &IUIAutomation, dialog: HWND) -> bool {
     let Some(list) = uia::find_by_class(uia, dialog.0 as isize, NAV_LIST_CLASS) else {
+        crate::log::log("WPS", "侧边栏列表未找到");
         return false;
     };
-    let Some(rect) = uia::rect_of(&list) else { return false };
-    // 侧边栏条目固定高度 36px；第 6 项（index 5）为「此电脑」（实测）
-    let x = rect.left + 40;
-    let y = rect.top + 5 * 36 + 18;
-    click(x, y);
-    std::thread::sleep(std::time::Duration::from_millis(800));
-    uia::find_by_class(uia, dialog.0 as isize, BREADCRUMB_CLASS).is_some()
+    let items = uia::children(&list, uia);
+    let mut tried = 0;
+    for (index, item) in items.iter().enumerate() {
+        let Some(rect) = uia::rect_of(item) else { continue };
+        // 分组标签很矮，可点条目约 36px；前两项是「我的云文档/共享文件夹」，跳过
+        if rect.bottom - rect.top < 30 || index <= 2 {
+            continue;
+        }
+        click((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2);
+        tried += 1;
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        if uia::find_by_class(uia, dialog.0 as isize, BREADCRUMB_CLASS).is_some() {
+            crate::log::log("WPS", &format!("已切到本地模式（第 {index} 项，第 {tried} 次尝试）"));
+            return true;
+        }
+    }
+    crate::log::log("WPS", &format!("切本地模式失败，尝试了 {tried} 项"));
+    false
 }
 
 /// 点面包屑末端 → 读路径输入框 → 一次 Esc。
