@@ -208,7 +208,7 @@ ules\*.json`；首次运行把内置规则各写一份过去当模板（已存�
   | `clickList` | 列表逐个点，直到出现某元素 | `list` `skip` `minHeight` `untilExists` `whenMissing` `ms` |
   | `capture` | 读一次路径存起来 | `check.readPath` |
   | `waitUntil` | 轮询直到条件成立 | `check{exists,missing,readPath,equals}` `timeout` `interval` |
-- **读路径**（`reader` / `check.readPath`）也由规则描述：`requires`(守卫元素) / `reveal.clickRight`(点开方式) / `read`(读哪个元素) / `closeKey`(读完按什么键)。
+- **读路径**（`reader` / `check.readPath`）也由规则描述：`requires`(守卫元素) / `reveal.clickRight` + `reveal.offsetX` + `reveal.waitAfter`(怎么点开) / `read`(读哪个元素) / `closeKey` + `waitAfterClose`(怎么收起)。点开后没出现编辑框会自动重试一次。
 - WPS 的规则文件 `assets/rules/wps-save-as.json` 就是这套动作的一个实例：切本地=`clickList`，跳转=`setValue`+`press`，确认=`waitUntil`+`equals`。改类名、改顺序、改超时都只改 json。
 
 ## 8.4 实现注意事项（验收踩出来的）

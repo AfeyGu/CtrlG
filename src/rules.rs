@@ -93,6 +93,9 @@ pub struct ReadSpec {
     pub read: String,
     #[serde(rename = "closeKey", default)]
     pub close_key: Option<String>,
+    /// 收起编辑态后等待多久，默认 150ms
+    #[serde(rename = "waitAfterClose", default)]
+    pub wait_after_close: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -100,6 +103,12 @@ pub struct Reveal {
     /// 点该元素最后一个子元素的右侧（面包屑展开为输入框）
     #[serde(rename = "clickRight", default)]
     pub click_right: Option<String>,
+    /// 点击点相对「最后一个子元素右边缘」的水平偏移，默认 12px
+    #[serde(rename = "offsetX", default)]
+    pub offset_x: Option<i32>,
+    /// 点击后等待多久再读，默认 400ms
+    #[serde(rename = "waitAfter", default)]
+    pub wait_after: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -882,22 +891,40 @@ unsafe fn read_path(ctx: &mut Ctx, spec: &ReadSpec) -> Option<String> {
             return None;
         }
     }
+    // 展开编辑态：点面包屑末端。点一次没出现编辑框就再试一次（界面偶发未响应点击）。
     if let Some(reveal) = spec.reveal.as_ref() {
-        if let Some(name) = reveal.click_right.as_deref() {
-            let target = uia_element(ctx.rule, name, ctx.uia, ctx.dialog)?;
+        let Some(name) = reveal.click_right.as_deref() else {
+            return read_leaf(ctx, spec);
+        };
+        let _ = windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow(ctx.dialog);
+        for attempt in 0..2 {
+            let Some(target) = uia_element(ctx.rule, name, ctx.uia, ctx.dialog) else { return None };
             let kids = crate::uia::children(&target, ctx.uia);
-            let last = kids.last()?;
-            let rect = crate::uia::rect_of(last)?;
-            crate::uia::click(rect.right + 12, (rect.top + rect.bottom) / 2);
-            std::thread::sleep(std::time::Duration::from_millis(400));
+            let Some(last) = kids.last() else { return None };
+            let Some(rect) = crate::uia::rect_of(last) else { return None };
+            let offset = reveal.offset_x.unwrap_or(12);
+            crate::uia::click(rect.right + offset, (rect.top + rect.bottom) / 2);
+            std::thread::sleep(std::time::Duration::from_millis(reveal.wait_after.unwrap_or(400)));
+            if uia_element(ctx.rule, &spec.read, ctx.uia, ctx.dialog).is_some() {
+                return read_leaf(ctx, spec);
+            }
+            if attempt == 0 {
+                crate::log::log("规则", "点面包屑末端未出现编辑框，重试一次");
+            }
         }
+        return None;
     }
+    read_leaf(ctx, spec)
+}
+
+/// 读 `spec.read` 指向的元素值，并按 `closeKey` 收起编辑态。
+unsafe fn read_leaf(ctx: &mut Ctx, spec: &ReadSpec) -> Option<String> {
     let element = uia_element(ctx.rule, &spec.read, ctx.uia, ctx.dialog)?;
     let value = crate::uia::value_of(&element);
     if let Some(key) = spec.close_key.as_deref() {
         let vk = if key == "esc" { 0x1B } else { 0x0D };
         crate::uia::key(vk);
-        std::thread::sleep(std::time::Duration::from_millis(150));
+        std::thread::sleep(std::time::Duration::from_millis(spec.wait_after_close.unwrap_or(150)));
     }
     value
 }

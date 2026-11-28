@@ -4,20 +4,42 @@
   "dialect": "uia",
   "match": {
     "windowClass": "Qt5QWindowIcon",
-    "title": ["另存为", "保存", "打开", "选择文件"],
+    "title": [
+      "另存为",
+      "保存",
+      "打开",
+      "选择文件"
+    ],
     "requires": []
   },
   "targets": {
-    "filenameEdit": { "kind": "uia", "class": "kd::KDTextField" },
-    "breadcrumb": { "kind": "uia", "class": "kd::KDBreadcrumbGroup" },
-    "modeSwitch": { "kind": "uia", "class": "KcfdLocationListView" },
-    "breadcrumbEditor": { "kind": "uia", "class": "KcfdLocNavigationLineEdit" }
+    "filenameEdit": {
+      "kind": "uia",
+      "class": "kd::KDTextField"
+    },
+    "breadcrumb": {
+      "kind": "uia",
+      "class": "kd::KDBreadcrumbGroup"
+    },
+    "modeSwitch": {
+      "kind": "uia",
+      "class": "KcfdLocationListView"
+    },
+    "breadcrumbEditor": {
+      "kind": "uia",
+      "class": "KcfdLocNavigationLineEdit"
+    }
   },
   "reader": {
     "requires": "breadcrumb",
-    "reveal": { "clickRight": "breadcrumb" },
+    "reveal": {
+      "clickRight": "breadcrumb",
+      "offsetX": 12,
+      "waitAfter": 400
+    },
     "read": "breadcrumbEditor",
-    "closeKey": "esc"
+    "closeKey": "esc",
+    "waitAfterClose": 150
   },
   "steps": [
     {
@@ -29,8 +51,16 @@
       "ms": 700,
       "whenMissing": "breadcrumb"
     },
-    { "op": "setValue", "element": "filenameEdit", "value": "{targetFolder}" },
-    { "op": "press", "key": "return", "ms": 700 },
+    {
+      "op": "setValue",
+      "element": "filenameEdit",
+      "value": "{targetFolder}"
+    },
+    {
+      "op": "press",
+      "key": "return",
+      "ms": 700
+    },
     {
       "op": "waitUntil",
       "timeout": 2500,
@@ -38,9 +68,14 @@
       "check": {
         "readPath": {
           "requires": "breadcrumb",
-          "reveal": { "clickRight": "breadcrumb" },
+          "reveal": {
+            "clickRight": "breadcrumb",
+            "offsetX": 12,
+            "waitAfter": 400
+          },
           "read": "breadcrumbEditor",
-          "closeKey": "esc"
+          "closeKey": "esc",
+          "waitAfterClose": 150
         },
         "equals": "{target}"
       }
