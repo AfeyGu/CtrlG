@@ -126,11 +126,23 @@ pub fn matches(rule: &Rule, class: &str, ctrls: &[Ctrl]) -> bool {
     rule.matcher.requires.iter().all(|atom| !find_all(ctrls, atom).is_empty())
 }
 
+/// 在候选规则里取「条件最多」的一条；并列视为歧义，不接管（docs/adapters.md §1）。
+pub fn most_specific(rules: Vec<Rule>, class: &str, ctrls: &[Ctrl]) -> Option<Rule> {
+    let mut hits: Vec<Rule> = rules.into_iter().filter(|rule| matches(rule, class, ctrls)).collect();
+    let max = hits.iter().map(|rule| rule.matcher.requires.len()).max()?;
+    hits.retain(|rule| rule.matcher.requires.len() == max);
+    if hits.len() > 1 {
+        crate::log::log("规则", &format!("{} 条同等具体的规则命中，不接管：{}", hits.len(), hits.iter().map(|r| r.id.as_str()).collect::<Vec<_>>().join("/")));
+        return None;
+    }
+    hits.pop()
+}
+
 /// 当前对话框架匹配到的那条内置规则。
 pub unsafe fn matched(dialog: HWND) -> Option<Rule> {
     let ctrls = crate::dialog::ctrl_snapshot(dialog);
     let class = crate::dialog::class_of(dialog);
-    builtin_rules().into_iter().find(|rule| matches(rule, &class, &ctrls))
+    most_specific(builtin_rules(), &class, &ctrls)
 }
 
 /// 定位器解析：返回命中的子窗口（`all` 为 false 时只返回第一个）。

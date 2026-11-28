@@ -118,10 +118,7 @@ fn from_rules(hwnd: HWND, cs: &[CtrlInfo]) -> Option<DlgControls> {
         })
         .collect();
     let class = class_of(hwnd);
-    for rule in crate::rules::builtin_rules() {
-        if !crate::rules::matches(&rule, &class, &ctrls) {
-            continue;
-        }
+    if let Some(rule) = crate::rules::most_specific(crate::rules::builtin_rules(), &class, &ctrls) {
         let pick = |name: &str| -> Vec<HWND> {
             rule.targets
                 .get(name)
@@ -134,7 +131,7 @@ fn from_rules(hwnd: HWND, cs: &[CtrlInfo]) -> Option<DlgControls> {
                 .unwrap_or_default()
         };
         let filename = pick("filenameEdit");
-        let Some(&edit) = filename.first() else { continue };
+        let Some(&edit) = filename.first() else { return None };
         let ok = pick("submit").first().copied().unwrap_or_else(|| unsafe {
             GetDlgItem(Some(hwnd), IDOK).unwrap_or_default()
         });
