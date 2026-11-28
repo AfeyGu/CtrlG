@@ -8,6 +8,8 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use std::os::windows::ffi::OsStrExt;
+
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::CoTaskMemFree;
@@ -39,6 +41,8 @@ pub struct DlgControls {
     pub combo: Option<HWND>,
     /// ToolbarWindow32 (ID 1001) 候选，地址栏在其中
     pub toolbars: Vec<HWND>,
+    /// 「保存于/查找范围」组合框（AutoCAD 式面包屑），地址栏读不到时用它还原目录
+    pub breadcrumb: Option<HWND>,
 }
 
 pub enum ResolveOutcome {
@@ -143,7 +147,8 @@ fn from_rules(hwnd: HWND, cs: &[CtrlInfo]) -> Option<DlgControls> {
             .map(|c| c.hwnd)
             .unwrap_or_default();
         crate::log::log("规则", &format!("{} 接管 hwnd={:#x}", rule.id, hwnd.0 as isize));
-        return Some(DlgControls { defview, ok, edit, combo, toolbars });
+        let breadcrumb = pick("breadcrumb").first().copied();
+        return Some(DlgControls { defview, ok, edit, combo, toolbars, breadcrumb });
     }
     None
 }
@@ -225,7 +230,7 @@ pub fn resolve(hwnd: HWND) -> ResolveOutcome {
             .map(|c| c.hwnd)
             .unwrap_or_default();
         let ok = GetDlgItem(Some(hwnd), IDOK).unwrap_or_default();
-        ResolveOutcome::FileDialog(DlgControls { defview, ok, edit, combo, toolbars })
+        ResolveOutcome::FileDialog(DlgControls { defview, ok, edit, combo, toolbars, breadcrumb: None })
     }
 }
 
@@ -269,7 +274,7 @@ pub unsafe fn jump(
     }
     // 原地短路：目标 == 对话框当前目录时不做任何写入（用户决策：列表不去重当前目录，
     // 点当前所在目录视为幂等成功）
-    if let Some(cur) = read_current_dir(uia, &c.toolbars) {
+    if let Some(cur) = read_current_dir(uia, &c.toolbars, c.breadcrumb) {
         if norm(&cur) == norm(target) {
             return JumpOutcome::Success;
         }
@@ -316,14 +321,14 @@ pub unsafe fn jump(
             break;
         }
         let mut matched = false;
-        if let Some(a) = read_current_dir(uia, &c.toolbars) {
+        if let Some(a) = read_current_dir(uia, &c.toolbars, c.breadcrumb) {
             if norm(&a) == target_norm {
                 matched = true;
             }
         }
         if !matched {
             if let Some(fc) = fresh_controls(dialog) {
-                if let Some(a) = read_current_dir(uia, &fc.toolbars) {
+                if let Some(a) = read_current_dir(uia, &fc.toolbars, fc.breadcrumb) {
                     if norm(&a) == target_norm {
                         matched = true;
                     }
@@ -523,6 +528,7 @@ pub fn norm(p: &str) -> String {
 pub unsafe fn read_current_dir(
     uia: &windows::Win32::UI::Accessibility::IUIAutomation,
     toolbars: &[HWND],
+    breadcrumb: Option<HWND>,
 ) -> Option<String> {
     for tb in toolbars {
         if let Some(name) = uia::element_name(uia, tb.0 as isize) {
@@ -531,7 +537,94 @@ pub unsafe fn read_current_dir(
             }
         }
     }
+    breadcrumb.and_then(|combo| read_breadcrumb(combo))
+}
+
+/// 面包屑还原（AutoCAD 式对话框）：「保存于」组合框的条目是路径片段，
+/// 先找含 `(X:)` 的项定位盘符根，其后逐段按 Shell 显示名在子目录中查找。
+pub unsafe fn read_breadcrumb(combo: HWND) -> Option<String> {
+    use windows::Win32::UI::WindowsAndMessaging::{CB_GETCOUNT, CB_GETLBTEXT, CB_GETLBTEXTLEN};
+    let count = send(combo, CB_GETCOUNT, WPARAM(0), LPARAM(0))? as i32;
+    if count <= 0 {
+        return None;
+    }
+    let mut segments: Vec<String> = Vec::new();
+    for i in 0..count {
+        let len = send(combo, CB_GETLBTEXTLEN, WPARAM(i as usize), LPARAM(0))? as usize;
+        let mut buf = vec![0u16; len + 1];
+        send(combo, CB_GETLBTEXT, WPARAM(i as usize), LPARAM(buf.as_mut_ptr() as isize))?;
+        segments.push(String::from_utf16_lossy(&buf[..len]));
+    }
+    let mut current: Option<std::path::PathBuf> = None;
+    for seg in segments {
+        if current.is_none() {
+            if let Some(letter) = drive_letter(&seg) {
+                current = Some(std::path::PathBuf::from(format!("{letter}:\\")));
+            }
+            continue;
+        }
+        if seg.is_empty() {
+            continue;
+        }
+        let parent = current.unwrap();
+        current = child_by_display_name(&parent, &seg);
+        if current.is_none() {
+            return None;
+        }
+    }
+    let path = current?;
+    let text = path.to_string_lossy().to_string();
+    crate::sources::is_usable_directory(&text).then_some(text)
+}
+
+/// 从「本地磁盘 (C:)」这类条目里取出盘符。
+fn drive_letter(segment: &str) -> Option<char> {
+    let bytes: Vec<char> = segment.chars().collect();
+    for i in 0..bytes.len() {
+        if bytes[i] != '(' {
+            continue;
+        }
+        let letter = *bytes.get(i + 1)?;
+        if bytes.get(i + 2) == Some(&':') && bytes.get(i + 3) == Some(&')') && letter.is_ascii_alphabetic() {
+            return Some(letter.to_ascii_uppercase());
+        }
+    }
     None
+}
+
+/// 在 parent 下按 Shell 显示名找子目录；显示名取不到时退回真实文件名比较。
+fn child_by_display_name(parent: &std::path::Path, want: &str) -> Option<std::path::PathBuf> {
+    for entry in std::fs::read_dir(parent).ok()?.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        if display_name(&path).as_deref() == Some(want) {
+            return Some(path);
+        }
+    }
+    for entry in std::fs::read_dir(parent).ok()?.flatten() {
+        let path = entry.path();
+        if path.is_dir() && path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case(want)) {
+            return Some(path);
+        }
+    }
+    None
+}
+
+fn display_name(path: &std::path::Path) -> Option<String> {
+    unsafe {
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        let mut info = SHFILEINFOW::default();
+        let ok = SHGetFileInfoW(
+            PCWSTR::from_raw(wide.as_ptr()),
+            Default::default(),
+            Some(&mut info),
+            std::mem::size_of::<SHFILEINFOW>() as u32,
+            SHGFI_DISPLAYNAME,
+        );
+        (ok != 0).then(|| String::from_utf16_lossy(info.szDisplayName.split(|&c| c == 0).next().unwrap_or(&[])))
+    }
 }
 
 pub fn hwnd_str(h: isize) -> String {
@@ -573,5 +666,29 @@ mod tests {
             let parsed = parse_address(&format!("地址: {display}")).expect("应解析出完整路径");
             assert_eq!(norm(&parsed), norm(&docs_path));
         }
+    }
+}
+
+#[cfg(test)]
+mod breadcrumb_tests {
+    use super::*;
+
+    #[test]
+    fn drive_letter_parses_localized_drive_segments() {
+        assert_eq!(drive_letter("本地磁盘 (C:)"), Some('C'));
+        assert_eq!(drive_letter("Local Disk (D:)"), Some('D'));
+        assert_eq!(drive_letter("此电脑"), None);
+        assert_eq!(drive_letter("(1:)"), None);
+    }
+
+    #[test]
+    fn child_by_display_name_walks_a_real_directory() {
+        let root = std::env::temp_dir().join(format!("ctrlg-crumb-{}", std::process::id()));
+        let child = root.join("alpha");
+        std::fs::create_dir_all(&child).expect("mkdir");
+        let hit = child_by_display_name(&root, "alpha").expect("hit");
+        assert_eq!(hit, child);
+        assert!(child_by_display_name(&root, "missing").is_none());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

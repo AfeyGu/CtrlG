@@ -98,7 +98,10 @@ pub struct Ctrl {
 }
 
 /// 内置规则：与用户规则同格式，直接编译进来。
-const BUILTIN: &[&str] = &[include_str!("../assets/rules/modern-open-save.json")];
+const BUILTIN: &[&str] = &[
+    include_str!("../assets/rules/modern-open-save.json"),
+    include_str!("../assets/rules/autocad-classic.json"),
+];
 
 pub fn builtin_rules() -> Vec<Rule> {
     BUILTIN
@@ -201,8 +204,8 @@ mod tests {
     #[test]
     fn builtin_rule_parses_and_matches_modern_dialog() {
         let rules = builtin_rules();
-        assert_eq!(rules.len(), 1);
-        let rule = &rules[0];
+        assert_eq!(rules.len(), 2);
+        let rule = rules.iter().find(|r| r.id == "modern-open-save").unwrap();
         assert_eq!(rule.id, "modern-open-save");
         assert!(matches(rule, "#32770", &tree()));
         assert!(!matches(rule, "#32770", &tree()[..2]));
@@ -210,9 +213,25 @@ mod tests {
     }
 
     #[test]
+    fn autocad_style_rule_matches_only_its_own_signature() {
+        let rules = builtin_rules();
+        let rule = rules.iter().find(|r| r.id == "autocad-classic").unwrap();
+        let mut ctrls = tree();
+        ctrls.push(ctrl(8, 1, "ComboBox", 13006, true));
+        ctrls.push(ctrl(9, 8, "Edit", 1001, true));
+        ctrls.push(ctrl(10, 1, "ComboBox", 13001, true));
+        assert!(matches(rule, "#32770", &ctrls));
+        assert!(!matches(rule, "#32770", &tree()));
+        let edit = resolve_target(rule.targets["filenameEdit"].locators()[0], &ctrls);
+        assert_eq!(edit, vec![HWND(9 as *mut _)]);
+        let crumb = resolve_target(rule.targets["breadcrumb"].locators()[0], &ctrls);
+        assert_eq!(crumb, vec![HWND(10 as *mut _)]);
+    }
+
+    #[test]
     fn locator_resolves_by_id_and_parent_chain() {
         let rules = builtin_rules();
-        let spec = &rules[0].targets["filenameEdit"];
+        let spec = &rules.iter().find(|r| r.id == "modern-open-save").unwrap().targets["filenameEdit"];
         let ctrls = tree();
         let hits: Vec<isize> = spec
             .locators()
@@ -226,7 +245,7 @@ mod tests {
     #[test]
     fn address_bar_locator_returns_all_candidates() {
         let rules = builtin_rules();
-        let spec = &rules[0].targets["addressBar"];
+        let spec = &rules.iter().find(|r| r.id == "modern-open-save").unwrap().targets["addressBar"];
         let ctrls = tree();
         let hits: Vec<isize> = spec
             .locators()
@@ -305,7 +324,7 @@ pub unsafe fn run(
                     if !IsWindow(Some(dialog)).as_bool() {
                         break;
                     }
-                    if let Some(cur) = dialog::read_current_dir(uia, &c.toolbars) {
+                    if let Some(cur) = dialog::read_current_dir(uia, &c.toolbars, c.breadcrumb) {
                         if dialog::norm(&cur) == target_norm {
                             navigated = true;
                             break;

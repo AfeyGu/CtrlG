@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "id": "autocad-classic",
+  "match": {
+    "windowClass": "#32770",
+    "requires": [
+      { "class": "SHELLDLL_DefView", "visible": true },
+      { "class": "Button", "id": 1, "visible": true },
+      { "class": "Edit", "id": 1001, "visible": true, "parent": { "class": "ComboBox", "id": [13006] } }
+    ]
+  },
+  "targets": {
+    "filenameEdit": { "kind": "win32", "class": "Edit", "id": 1001, "visible": true, "parent": { "class": "ComboBox", "id": [13006] } },
+    "submit": { "kind": "win32", "class": "Button", "id": 1, "visible": true },
+    "breadcrumb": { "kind": "win32", "class": "ComboBox", "id": 13001, "visible": true }
+  },
+  "steps": ["writeTargetPath", "triggerSubmit", "awaitNavigation", "restoreFilename"]
+}

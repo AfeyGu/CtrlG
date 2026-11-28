@@ -396,7 +396,7 @@ unsafe fn serve_dialog(hwnd: HWND, c: DlgControls) {
         return;
     };
     // 能力探测：读不回地址栏就不弹浮层（读不回 → 后续也无法校验）
-    let Some(current) = dialog::read_current_dir(&uia, &c.toolbars) else {
+    let Some(current) = dialog::read_current_dir(&uia, &c.toolbars, c.breadcrumb) else {
         log::log(
             "能力不全",
             &format!("hwnd={} 地址栏读不回，不服务", dialog::hwnd_str(h)),
@@ -493,7 +493,7 @@ unsafe fn show_directories(
     mut dirs: Vec<sources::Directory>,
 ) {
     let h = hwnd.0 as isize;
-    let (pid, tid, toolbars, uia) = {
+    let (pid, tid, toolbars, breadcrumb, uia) = {
         let state = app();
         let Some(session) = state.session.as_ref().filter(|s| s.hwnd == h) else {
             return;
@@ -503,10 +503,11 @@ unsafe fn show_directories(
             session.pid,
             session.tid,
             session.controls.toolbars.clone(),
+            session.controls.breadcrumb,
             uia,
         )
     };
-    let current = dialog::read_current_dir(&uia, &toolbars);
+    let current = dialog::read_current_dir(&uia, &toolbars, breadcrumb);
     if current.is_some() {
         dirs.splice(..0, sources::collect_explorer());
     } else {
