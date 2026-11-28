@@ -137,6 +137,12 @@ pub fn seed_user_rules() {
     if written > 0 {
         crate::log::log("规则", &format!("已释放 {written} 份内置规则到 {}", dir.display()));
     }
+    let builtin = builtin_rules().len();
+    let user = user_rules().len();
+    crate::log::log(
+        "规则",
+        &format!("生效规则 {builtin}+{user} 条（内置+用户，同 id 用户覆盖）；目录 {}", dir.display()),
+    );
 }
 
 /// 用户规则：逐文件解析，坏文件只记日志。
