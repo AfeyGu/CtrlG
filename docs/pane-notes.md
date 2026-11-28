@@ -68,7 +68,7 @@ WM_SETTEXT          → 恢复原始文件名（另存为场景，路径不得�
 | E4 | `C:\Program Files\` | 同上，lParam=0 | **导航成功** |
 | E1b | `C:\Users\Public\` | `SETTEXT`+`CBN_EDITCHANGE`+IDOK | **导航成功** |
 | E3 | `C:\ProgramData\` | `BM_CLICK` → IDOK 按钮 | **导航成功** |
-| E5 | `C:\Users\Afey\` | `WM_KEYDOWN/UP(VK_RETURN)` → Edit | **不触发** |
+| E5 | `C:\Users\<用户名>\` | `WM_KEYDOWN/UP(VK_RETURN)` → Edit | **不触发** |
 | E2 | `C:\Users`（无尾斜杠） | 同 E1 | **导航成功** |
 
 关键事实：

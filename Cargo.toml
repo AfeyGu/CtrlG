@@ -1,6 +1,10 @@
 [package]
 name = "ctrlg"
 version = "0.1.0"
+description = "在 Windows 打开/另存为对话框旁吸附目录浮层，点击即可跳转"
+license = "MIT"
+repository = "https://github.com/AfeyGu/CtrlG"
+readme = "README.md"
 edition = "2021"
 
 [build-dependencies]

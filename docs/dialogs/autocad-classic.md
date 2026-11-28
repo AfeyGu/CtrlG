@@ -26,8 +26,8 @@ AutoCAD 的「图形另存为」（`SAVEAS`）与「选择文件」（`OPEN`）�
 面包屑还原的实测样例（另存为对话框）：
 
 ```
-条目：桌面 / 此电脑 / 本地磁盘 (C:) / 用户 / Afey / AppData / Local / Temp / ctrlg-cad-probe
-还原：C:\Users\Afey\AppData\Local\Temp\ctrlg-cad-probe\
+条目：桌面 / 此电脑 / 本地磁盘 (C:) / 用户 / <用户名> / AppData / Local / Temp / ctrlg-cad-probe
+还原：C:\Users\<用户名>\AppData\Local\Temp\ctrlg-cad-probe\
 ```
 
 做法：取带 `(X:)` 的条目定为盘符根，其后每段用 `SHGetFileInfoW(SHGFI_DISPLAYNAME)` 比对各子目录的显示名逐级下钻。
