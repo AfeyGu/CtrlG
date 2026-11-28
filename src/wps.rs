@@ -33,12 +33,10 @@ pub fn matches(hwnd: HWND) -> bool {
     matches!(title.as_str(), "另存为" | "打开" | "保存" | "选择文件")
 }
 
-/// 读当前目录：先切本地模式，再点面包屑末端取路径输入框的值。
+/// 读当前目录：只读，不改变用户的模式。
+/// 云端模式没有面包屑 → 返回 None（表示「当前目录未知」），绝不替用户切到本地。
 pub fn current_dir(uia: &IUIAutomation, dialog: HWND) -> Option<String> {
-    let crumbs = uia::find_by_class(uia, dialog.0 as isize, BREADCRUMB_CLASS);
-    if crumbs.is_none() && !switch_to_local(uia, dialog) {
-        return None;
-    }
+    uia::find_by_class(uia, dialog.0 as isize, BREADCRUMB_CLASS)?;
     read_breadcrumb(uia, dialog)
 }
 

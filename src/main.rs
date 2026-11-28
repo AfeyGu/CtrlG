@@ -400,8 +400,10 @@ unsafe fn serve_dialog(hwnd: HWND, c: DlgControls) {
         return;
     };
     // 能力探测：读不回地址栏就不弹浮层（读不回 → 后续也无法校验）
+    // WPS：云端模式读不到当前目录属于正常情况（用户可能就是要存云盘），照常服务；
+    // 切本地只发生在用户点选本地目录之后。
     let current = if c.wps {
-        crate::wps::current_dir(&uia, hwnd)
+        Some(crate::wps::current_dir(&uia, hwnd).unwrap_or_default())
     } else {
         dialog::read_current_dir(&uia, &c.toolbars, c.breadcrumb)
     };
@@ -522,7 +524,12 @@ unsafe fn show_directories(
     } else {
         dialog::read_current_dir(&uia, &toolbars, breadcrumb)
     };
-    if current.is_some() {
+    if is_wps {
+        // WPS 云端模式下 current 为 None：保留已有候选，不清空
+        if current.is_some() {
+            dirs.splice(..0, sources::collect_explorer());
+        }
+    } else if current.is_some() {
         dirs.splice(..0, sources::collect_explorer());
     } else {
         dirs.clear();
