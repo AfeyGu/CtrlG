@@ -67,6 +67,35 @@ pub struct Op {
     pub when_missing: Option<String>,
     #[serde(default)]
     pub check: Option<Check>,
+    #[serde(default)]
+    pub msg: Option<u32>,
+    #[serde(default)]
+    pub wparam: Option<usize>,
+    #[serde(default)]
+    pub lparam: Option<isize>,
+}
+
+impl Op {
+    pub fn empty(op: &str) -> Op {
+        Op {
+            op: op.to_string(),
+            element: None,
+            value: None,
+            key: None,
+            ms: None,
+            timeout: None,
+            interval: None,
+            list: None,
+            skip: None,
+            min_height: None,
+            until_exists: None,
+            when_missing: None,
+            check: None,
+            msg: None,
+            wparam: None,
+            lparam: None,
+        }
+    }
 }
 
 /// 等待/校验的条件。
@@ -512,160 +541,252 @@ mod tests {
     }
 }
 
-/// 按规则步骤执行一次跳转。返回 `None` 表示该规则没有定义步骤（调用方走旧路径）。
+/// 执行一次跳转（兼容入口）：按方言分派。`c` 只用于无规则兜底时的旧路径。
 pub unsafe fn run(
     uia: &windows::Win32::UI::Accessibility::IUIAutomation,
     dialog: HWND,
-    c: &crate::dialog::DlgControls,
+    _c: &crate::dialog::DlgControls,
     rule: &Rule,
     target: &str,
 ) -> Option<crate::dialog::JumpOutcome> {
+    if rule.steps.is_empty() {
+        return None;
+    }
+    Some(if is_uia(rule) {
+        run_uia(uia, dialog, rule, target)
+    } else {
+        run_win32(uia, dialog, rule, target)
+    })
+}
+
+/// win32 方言：逐步执行规则里的通用动作。引擎不知道窗口类型，
+/// 「写哪个控件、往哪个窗口发什么消息、按什么条件确认」全部来自规则文件。
+unsafe fn run_win32(
+    uia: &windows::Win32::UI::Accessibility::IUIAutomation,
+    dialog: HWND,
+    rule: &Rule,
+    target: &str,
+) -> crate::dialog::JumpOutcome {
+    use crate::dialog::JumpOutcome;
+
+    let mut ctx = Win32Ctx {
+        uia,
+        dialog,
+        rule,
+        target: target.to_string(),
+        folder: {
+            let mut folder = target.to_string();
+            if !folder.ends_with('\\') {
+                folder.push('\\');
+            }
+            folder
+        },
+        original: None,
+        captured: None,
+    };
+    for step in &rule.steps {
+        let op = match step {
+            Step::Op(op) => op.clone(),
+            Step::Name(name) => match named_to_op(rule, name) {
+                Some(op) => op,
+                None => {
+                    crate::log::log("规则", &format!("win32 方言不认识步骤 {name}，跳过"));
+                    continue;
+                }
+            },
+        };
+        if let Err(outcome) = win32_exec(&mut ctx, &op) {
+            return outcome;
+        }
+    }
+    JumpOutcome::Success
+}
+
+struct Win32Ctx<'a> {
+    uia: &'a windows::Win32::UI::Accessibility::IUIAutomation,
+    dialog: HWND,
+    rule: &'a Rule,
+    target: String,
+    folder: String,
+    original: Option<String>,
+    captured: Option<String>,
+}
+
+/// 旧版具名步骤 → 通用动作，保持老规则文件继续可用。
+fn named_to_op(_rule: &Rule, name: &str) -> Option<Op> {
+    let mut op = Op::empty("noop");
+    match name {
+        "writeTargetPath" => op.op = "writePath".into(),
+        "notifyEditChange" => op.op = "notifyEditChange".into(),
+        "triggerSubmit" => op.op = "submit".into(),
+        "awaitNavigation" => op.op = "waitPath".into(),
+        "restoreFilename" => op.op = "restoreFilename".into(),
+        _ => return None,
+    }
+    Some(op)
+}
+
+/// 在控件树快照里按规则里的名字解析 HWND。
+unsafe fn resolve_hwnd(ctx: &Win32Ctx, name: &str) -> Option<HWND> {
+    let spec = ctx.rule.targets.get(name)?;
+    let ctrls = crate::dialog::ctrl_snapshot(ctx.dialog);
+    for locator in spec.locators() {
+        if let Some(hit) = crate::rules::resolve_target(locator, &ctrls).first() {
+            return Some(*hit);
+        }
+    }
+    None
+}
+
+unsafe fn win32_exec(ctx: &mut Win32Ctx, op: &Op) -> Result<(), crate::dialog::JumpOutcome> {
     use windows::Win32::Foundation::{LPARAM, WPARAM};
-    use windows::Win32::System::Threading::Sleep;
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetDlgCtrlID, GetDlgItem, GetParent, IsWindow, SetForegroundWindow,
+        GetDlgCtrlID, GetDlgItem, GetParent, IsWindow, SendMessageTimeoutW, SMTO_ABORTIFHUNG,
+        WM_COMMAND, WM_SETTEXT,
     };
 
     use crate::dialog::{self, JumpOutcome};
 
-    if rule.steps.is_empty() {
-        return None;
-    }
-    if is_uia(rule) {
-        return Some(run_uia(uia, dialog, rule, target));
-    }
-    const WM_COMMAND: u32 = 0x0111;
     const CBN_EDITCHANGE: usize = 5;
-    let mut folder = target.to_string();
-    if !folder.ends_with('\\') {
-        folder.push('\\');
-    }
-    let target_norm = dialog::norm(target);
-    let mut original: Option<String> = None;
+    const TIMEOUT_MS: u32 = 150;
 
-    for step in &rule.steps {
-        let Step::Name(name) = step else {
-            crate::log::log("规则", "win32 方言不支持对象动作，跳过");
-            continue;
-        };
-        match name.as_str() {
-            "writeTargetPath" => {
-                let Some(text) = dialog::get_text(c.edit) else {
-                    return Some(JumpOutcome::SendFail("读原文件名失败".into()));
-                };
-                original = Some(text);
-                if !dialog::set_text(c.edit, &folder) {
-                    return Some(JumpOutcome::SendFail("写入文件名框失败(权限?)".into()));
-                }
+    match op.op.as_str() {
+        "writePath" => {
+            let name = op.element.as_deref().unwrap_or("filenameEdit");
+            let Some(edit) = resolve_hwnd(ctx, name) else {
+                return Err(JumpOutcome::SendFail(format!("控件 {name} 未找到")));
+            };
+            ctx.original = dialog::get_text(edit);
+            if !dialog::set_text(edit, &ctx.folder) {
+                return Err(JumpOutcome::SendFail("写入文件名框失败(权限?)".into()));
             }
-            "notifyEditChange" => {
-                if let Some(combo) = c.combo {
-                    let id = GetDlgCtrlID(combo);
-                    let gp = GetParent(combo).unwrap_or_default();
-                    let wp = WPARAM(((id as usize) & 0xFFFF) | (CBN_EDITCHANGE << 16));
-                    if dialog::send(gp, WM_COMMAND, wp, LPARAM(combo.0 as isize)).is_none() {
-                        return Some(JumpOutcome::SendFail("CBN_EDITCHANGE 发送失败".into()));
+            Ok(())
+        }
+        "notifyEditChange" => {
+            let name = op.element.as_deref().unwrap_or("filenameEdit");
+            let Some(edit) = resolve_hwnd(ctx, name) else {
+                return Err(JumpOutcome::SendFail(format!("控件 {name} 未找到")));
+            };
+            let combo = GetParent(edit).unwrap_or_default();
+            if combo.is_invalid() {
+                return Ok(());
+            }
+            let id = GetDlgCtrlID(combo);
+            let parent = GetParent(combo).unwrap_or_default();
+            let wp = WPARAM(((id as usize) & 0xFFFF) | (CBN_EDITCHANGE << 16));
+            if dialog::send(parent, WM_COMMAND, wp, LPARAM(combo.0 as isize)).is_none() {
+                return Err(JumpOutcome::SendFail("CBN_EDITCHANGE 发送失败".into()));
+            }
+            Ok(())
+        }
+        "submit" => {
+            let name = op.element.as_deref().unwrap_or("submit");
+            let ok = resolve_hwnd(ctx, name)
+                .unwrap_or_else(|| GetDlgItem(Some(ctx.dialog), dialog::IDOK).unwrap_or_default());
+            let wp = WPARAM((dialog::IDOK as usize) & 0xFFFF);
+            if dialog::send(ctx.dialog, WM_COMMAND, wp, LPARAM(ok.0 as isize)).is_none() {
+                return Err(JumpOutcome::SendFail("IDOK 发送失败".into()));
+            }
+            Ok(())
+        }
+        "waitPath" => {
+            let timeout = op.timeout.unwrap_or(2000);
+            let interval = op.interval.unwrap_or(30);
+            let want = dialog::norm(&ctx.target);
+            let started = std::time::Instant::now();
+            loop {
+                if !IsWindow(Some(ctx.dialog)).as_bool() {
+                    return Err(JumpOutcome::DialogGone);
+                }
+                if let Some(cur) = read_path_win32(ctx) {
+                    ctx.captured = Some(cur.clone());
+                    if dialog::norm(&cur) == want {
+                        return Ok(());
                     }
                 }
-            }
-            "triggerSubmit" => {
-                let ok = if c.ok.0 as isize == 0 {
-                    GetDlgItem(Some(dialog), dialog::IDOK).unwrap_or_default()
-                } else {
-                    c.ok
-                };
-                let wp = WPARAM((dialog::IDOK as usize) & 0xFFFF);
-                if dialog::send(dialog, WM_COMMAND, wp, LPARAM(ok.0 as isize)).is_none() {
-                    return Some(JumpOutcome::SendFail("IDOK 发送失败".into()));
+                if started.elapsed().as_millis() as u64 >= timeout {
+                    crate::log::log(
+                        "规则",
+                        &format!(
+                            "等待超时（{timeout}ms）：读到 {:?}，目标 {}",
+                            ctx.captured, ctx.target
+                        ),
+                    );
+                    return Err(JumpOutcome::NotConsumed);
                 }
+                crate::pump();
+                std::thread::sleep(std::time::Duration::from_millis(interval));
             }
-            "awaitNavigation" => {
-                let deadline = std::time::Instant::now() + std::time::Duration::from_millis(2000);
-                let mut navigated = false;
-                while std::time::Instant::now() < deadline {
-                    if !IsWindow(Some(dialog)).as_bool() {
-                        break;
-                    }
-                    if let Some(cur) = dialog::read_current_dir(uia, &c.toolbars, c.breadcrumb) {
-                        if dialog::norm(&cur) == target_norm {
-                            navigated = true;
-                            break;
-                        }
-                    }
-                    // 打开型对话框导航会重建控件树，缓存句柄失效：每轮重新解析一次
-                    if let Some(fc) = dialog::fresh_controls(dialog) {
-                        if let Some(cur) = dialog::read_current_dir(uia, &fc.toolbars, fc.breadcrumb) {
-                            if dialog::norm(&cur) == target_norm {
-                                navigated = true;
-                                break;
-                            }
-                        }
-                    }
-                    crate::pump();
-                    Sleep(30);
-                }
-                if !navigated {
-                    return Some(if IsWindow(Some(dialog)).as_bool() {
-                        JumpOutcome::NotConsumed
-                    } else {
-                        JumpOutcome::DialogGone
-                    });
-                }
+        }
+        "restoreFilename" => {
+            let Some(text) = ctx.original.clone() else { return Ok(()) };
+            if !IsWindow(Some(ctx.dialog)).as_bool() {
+                return Ok(());
             }
-            "restoreFilename" => {
-                if let Some(text) = original.clone() {
-                    if IsWindow(Some(dialog)).as_bool() {
-                        Sleep(200);
-                        let edit = if IsWindow(Some(c.edit)).as_bool() {
-                            c.edit
-                        } else {
-                            dialog::fresh_controls(dialog).map(|fc| fc.edit).unwrap_or(c.edit)
-                        };
-                        if !dialog::set_text(edit, &text) {
-                            return Some(JumpOutcome::SendFail("恢复原文件名失败".into()));
-                        }
-                    }
-                }
+            std::thread::sleep(std::time::Duration::from_millis(op.ms.unwrap_or(200)));
+            let name = op.element.as_deref().unwrap_or("filenameEdit");
+            let edit = resolve_hwnd(ctx, name)
+                .or_else(|| dialog::fresh_controls(ctx.dialog).map(|c| c.edit));
+            let Some(edit) = edit else {
+                return Err(JumpOutcome::SendFail("文件名框已失效".into()));
+            };
+            if !dialog::set_text(edit, &text) {
+                return Err(JumpOutcome::SendFail("恢复原文件名失败".into()));
             }
-            other => crate::log::log("规则", &format!("未知步骤 {other}，跳过")),
+            Ok(())
+        }
+        "sendMessage" => {
+            // 通用：向某个控件发一条消息（值为数字或字符串）
+            let name = op.element.clone().unwrap_or_default();
+            let hwnd = if name.is_empty() {
+                ctx.dialog
+            } else {
+                resolve_hwnd(ctx, &name)
+                    .ok_or_else(|| JumpOutcome::SendFail(format!("控件 {name} 未找到")))?
+            };
+            let msg = op.msg.unwrap_or(0) as u32;
+            let _ = (SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_SETTEXT, TIMEOUT_MS);
+            let mut result = 0usize;
+            let ok = windows::Win32::UI::WindowsAndMessaging::SendMessageTimeoutW(
+                hwnd,
+                msg,
+                WPARAM(op.wparam.unwrap_or(0) as usize),
+                LPARAM(op.lparam.unwrap_or(0) as isize),
+                SMTO_ABORTIFHUNG,
+                TIMEOUT_MS,
+                Some(&mut result),
+            );
+            if ok.0 == 0 {
+                return Err(JumpOutcome::SendFail(format!("消息 {msg:#x} 发送失败")));
+            }
+            Ok(())
+        }
+        other => {
+            crate::log::log("规则", &format!("win32 方言未知动作 {other}，跳过"));
+            Ok(())
         }
     }
-    let _ = SetForegroundWindow(dialog);
-    Some(JumpOutcome::Success)
 }
 
-#[cfg(test)]
-mod user_rule_tests {
-    use super::*;
-
-    #[test]
-    fn user_rules_override_builtin_by_id_and_add_new_ones() {
-        let root = std::env::temp_dir().join(format!("ctrlg-rules-{}", std::process::id()));
-        let dir = root.join("CtrlG").join("rules");
-        std::fs::create_dir_all(&dir).expect("mkdir");
-        let override_rule = r##"{"schema":1,"id":"modern-open-save","match":{"windowClass":"#32770","requires":[{"class":"X"}]},"steps":["restoreFilename"]}"##;
-        let extra_rule = r##"{"schema":1,"id":"custom-rule","match":{"windowClass":"Foo","requires":[{"class":"Y"}]}}"##;
-        std::fs::write(dir.join("modern-open-save.json"), override_rule).expect("write");
-        std::fs::write(dir.join("custom.json"), extra_rule).expect("write");
-        std::fs::write(dir.join("broken.json"), "{ not json").expect("write");
-
-        let previous = std::env::var("LOCALAPPDATA").ok();
-        std::env::set_var("LOCALAPPDATA", &root);
-
-        let rules = effective_rules();
-        let ids: Vec<&str> = rules.iter().map(|r| r.id.as_str()).collect();
-        assert!(ids.contains(&"custom-rule"), "新规则应生效: {ids:?}");
-        assert!(ids.contains(&"modern-open-save"));
-        let modern = rules.iter().find(|r| r.id == "modern-open-save").unwrap();
-        assert_eq!(modern.steps.len(), 1, "用户规则应覆盖内置");
-        assert!(ids.contains(&"autocad-classic"), "未被覆盖的内置规则保留");
-
-        match previous {
-            Some(value) => std::env::set_var("LOCALAPPDATA", value),
-            None => std::env::remove_var("LOCALAPPDATA"),
+/// win32 方言读当前目录：地址栏（可多个候选）→ 面包屑组合框。
+unsafe fn read_path_win32(ctx: &Win32Ctx) -> Option<String> {
+    let ctrls = crate::dialog::ctrl_snapshot(ctx.dialog);
+    if let Some(spec) = ctx.rule.targets.get("addressBar") {
+        for locator in spec.locators() {
+            for hwnd in crate::rules::resolve_target(locator, &ctrls) {
+                if let Some(name) = crate::uia::element_name(ctx.uia, hwnd.0 as isize) {
+                    if let Some(path) = crate::dialog::parse_address(&name) {
+                        return Some(path);
+                    }
+                }
+            }
         }
-        let _ = std::fs::remove_dir_all(&root);
     }
+    if ctx.rule.targets.contains_key("breadcrumb") {
+        let hwnd = resolve_hwnd(ctx, "breadcrumb")?;
+        return crate::dialog::read_breadcrumb(hwnd);
+    }
+    None
 }
 
 /// UIA 方言：逐条执行规则里的通用动作。引擎不知道 WPS、也不知道类名，

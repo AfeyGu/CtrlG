@@ -197,6 +197,8 @@ ules\*.json`；首次运行把内置规则各写一份过去当模板（已存�
 ## 8.4 方言：win32 与 uia（已实现）
 
 - `dialect: "win32"`（缺省）：靠 HWND 与 `WM_SETTEXT`/`WM_COMMAND`，适用现代对话框与 AutoCAD。
+  通用动作：`writePath` / `notifyEditChange` / `submit` / `waitPath{timeout,interval}` / `restoreFilename{ms}` / `sendMessage{msg,wparam,lparam}`；
+  读路径优先 `addressBar`，没有则用 `breadcrumb`（都来自规则里的 targets 名字）。
 - `dialect: "uia"`：靠 UIA 元素、鼠标与按键，适用 WPS 这类 Qt 自绘对话框；此时 `targets` 用 `kind: "uia"` + `class`。
 - 匹配多了 `title`（窗口标题，字符串或数组）：自绘对话框常靠标题区分「另存为/打开」与主窗口。
 - UIA 方言的**通用动作**（引擎不认识任何具体软件，一切选择来自规则）：

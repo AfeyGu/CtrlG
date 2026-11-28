@@ -1,22 +1,88 @@
 {
   "schema": 1,
   "id": "modern-open-save",
+  "dialect": "win32",
   "match": {
     "windowClass": "#32770",
     "requires": [
-      { "class": "SHELLDLL_DefView", "visible": true },
-      { "class": "Button", "id": 1, "visible": true }
+      {
+        "class": "SHELLDLL_DefView",
+        "visible": true
+      },
+      {
+        "class": "Button",
+        "id": 1,
+        "visible": true
+      }
     ]
   },
   "targets": {
     "filenameEdit": [
-      { "kind": "win32", "class": "Edit", "id": 1152, "visible": true },
-      { "kind": "win32", "class": "Edit", "visible": true, "parent": { "class": "ComboBox", "id": 1148 } },
-      { "kind": "win32", "class": "Edit", "id": 1001, "visible": true,
-        "parent": { "class": "ComboBox", "id": 0, "parent": { "class": "FloatNotifySink" } } }
+      {
+        "kind": "win32",
+        "class": "Edit",
+        "id": 1152,
+        "visible": true
+      },
+      {
+        "kind": "win32",
+        "class": "Edit",
+        "visible": true,
+        "parent": {
+          "class": "ComboBox",
+          "id": 1148
+        }
+      },
+      {
+        "kind": "win32",
+        "class": "Edit",
+        "id": 1001,
+        "visible": true,
+        "parent": {
+          "class": "ComboBox",
+          "id": 0,
+          "parent": {
+            "class": "FloatNotifySink"
+          }
+        }
+      }
     ],
-    "submit": { "kind": "win32", "class": "Button", "id": 1, "visible": true },
-    "addressBar": { "kind": "win32", "class": "ToolbarWindow32", "id": 1001, "visible": true, "all": true }
+    "submit": {
+      "kind": "win32",
+      "class": "Button",
+      "id": 1,
+      "visible": true
+    },
+    "addressBar": {
+      "kind": "win32",
+      "class": "ToolbarWindow32",
+      "id": 1001,
+      "visible": true,
+      "all": true
+    }
   },
-  "steps": ["writeTargetPath", "notifyEditChange", "triggerSubmit", "awaitNavigation", "restoreFilename"]
+  "steps": [
+    {
+      "op": "writePath",
+      "element": "filenameEdit"
+    },
+    {
+      "op": "notifyEditChange",
+      "element": "filenameEdit"
+    },
+    {
+      "op": "submit",
+      "element": "submit"
+    },
+    {
+      "op": "waitPath",
+      "timeout": 2000,
+      "interval": 30
+    },
+    {
+      "op": "restoreFilename",
+      "element": "filenameEdit",
+      "ms": 200
+    }
+  ]
 }
