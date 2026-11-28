@@ -67,3 +67,16 @@ pub fn set_value(el: &IUIAutomationElement, text: &str) -> bool {
 pub fn rect_of(el: &IUIAutomationElement) -> Option<windows::Win32::Foundation::RECT> {
     unsafe { el.CurrentBoundingRectangle().ok() }
 }
+
+/// 子元素列表（面包屑的分段就是它的子元素）。
+pub fn children(el: &IUIAutomationElement, uia: &IUIAutomation) -> Vec<IUIAutomationElement> {
+    unsafe {
+        let Ok(cond) = uia.CreateTrueCondition() else { return Vec::new() };
+        let Ok(found) = el.FindAll(windows::Win32::UI::Accessibility::TreeScope_Children, &cond) else {
+            return Vec::new();
+        };
+        (0..found.Length().unwrap_or(0))
+            .filter_map(|i| found.GetElement(i).ok())
+            .collect()
+    }
+}

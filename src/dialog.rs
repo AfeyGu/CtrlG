@@ -34,6 +34,8 @@ const WM_COMMAND: u32 = 0x0111;
 
 #[derive(Clone)]
 pub struct DlgControls {
+    /// WPS 这类 Qt 自绘对话框：没有 HWND 控件，读写全走 UIA
+    pub wps: bool,
     pub defview: HWND,
     pub ok: HWND,
     pub edit: HWND,
@@ -145,7 +147,7 @@ fn from_rules(hwnd: HWND, cs: &[CtrlInfo]) -> Option<DlgControls> {
             .unwrap_or_default();
         crate::log::log("规则", &format!("{} 接管 hwnd={:#x}", rule.id, hwnd.0 as isize));
         let breadcrumb = pick("breadcrumb").first().copied();
-        return Some(DlgControls { defview, ok, edit, combo, toolbars, breadcrumb });
+        return Some(DlgControls { wps: false, defview, ok, edit, combo, toolbars, breadcrumb });
     }
     None
 }
@@ -155,6 +157,17 @@ fn from_rules(hwnd: HWND, cs: &[CtrlInfo]) -> Option<DlgControls> {
 pub fn resolve(hwnd: HWND) -> ResolveOutcome {
     unsafe {
         if class_of(hwnd) != "#32770" {
+            if crate::wps::matches(hwnd) {
+                return ResolveOutcome::FileDialog(DlgControls {
+                    wps: true,
+                    defview: HWND::default(),
+                    ok: HWND::default(),
+                    edit: HWND::default(),
+                    combo: None,
+                    toolbars: Vec::new(),
+                    breadcrumb: None,
+                });
+            }
             return ResolveOutcome::NotDialog;
         }
         let cs = children_of(hwnd);
@@ -227,7 +240,7 @@ pub fn resolve(hwnd: HWND) -> ResolveOutcome {
             .map(|c| c.hwnd)
             .unwrap_or_default();
         let ok = GetDlgItem(Some(hwnd), IDOK).unwrap_or_default();
-        ResolveOutcome::FileDialog(DlgControls { defview, ok, edit, combo, toolbars, breadcrumb: None })
+        ResolveOutcome::FileDialog(DlgControls { wps: false, defview, ok, edit, combo, toolbars, breadcrumb: None })
     }
 }
 
@@ -282,6 +295,9 @@ pub unsafe fn jump(
             crate::log::log("规则", &format!("{} 执行跳转 hwnd={:#x}", rule.id, dialog.0 as isize));
             return out;
         }
+    }
+    if c.wps {
+        return crate::wps::jump(uia, dialog, target);
     }
     let Some(original) = get_text(c.edit) else {
         return JumpOutcome::SendFail("读原文件名失败".into());

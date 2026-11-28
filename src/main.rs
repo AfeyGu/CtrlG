@@ -7,6 +7,7 @@
 
 mod dialog;
 mod rules;
+mod wps;
 mod icon;
 mod log;
 mod opus;
@@ -396,7 +397,12 @@ unsafe fn serve_dialog(hwnd: HWND, c: DlgControls) {
         return;
     };
     // 能力探测：读不回地址栏就不弹浮层（读不回 → 后续也无法校验）
-    let Some(current) = dialog::read_current_dir(&uia, &c.toolbars, c.breadcrumb) else {
+    let current = if c.wps {
+        crate::wps::current_dir(&uia, hwnd)
+    } else {
+        dialog::read_current_dir(&uia, &c.toolbars, c.breadcrumb)
+    };
+    let Some(current) = current else {
         log::log(
             "能力不全",
             &format!("hwnd={} 地址栏读不回，不服务", dialog::hwnd_str(h)),
