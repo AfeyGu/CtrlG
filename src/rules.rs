@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use windows::Win32::Foundation::HWND;
 
 /// 一份规则文件里的单条规则。
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Clone)]
 pub struct Rule {
     pub schema: u32,
     pub id: String,
@@ -22,7 +22,7 @@ pub struct Rule {
     pub steps: Vec<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Clone)]
 pub struct Matcher {
     #[serde(default)]
     pub process: Option<OneOrMany<String>>,
@@ -61,7 +61,7 @@ impl<T: Clone> OneOrMany<T> {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Clone)]
 #[serde(untagged)]
 pub enum TargetSpec {
     One(Locator),
@@ -77,7 +77,7 @@ impl TargetSpec {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Clone)]
 pub struct Locator {
     pub kind: String,
     #[serde(flatten)]
@@ -104,16 +104,21 @@ const BUILTIN: &[&str] = &[
 ];
 
 pub fn builtin_rules() -> Vec<Rule> {
-    BUILTIN
-        .iter()
-        .filter_map(|text| match serde_json::from_str::<Rule>(text) {
-            Ok(rule) => Some(rule),
-            Err(err) => {
-                crate::log::log("规则", &format!("内置规则解析失败：{err}"));
-                None
-            }
+    static CACHE: std::sync::OnceLock<Vec<Rule>> = std::sync::OnceLock::new();
+    CACHE
+        .get_or_init(|| {
+            BUILTIN
+                .iter()
+                .filter_map(|text| match serde_json::from_str::<Rule>(text) {
+                    Ok(rule) => Some(rule),
+                    Err(err) => {
+                        crate::log::log("规则", &format!("内置规则解析失败：{err}"));
+                        None
+                    }
+                })
+                .collect()
         })
-        .collect()
+        .clone()
 }
 
 /// 规则是否适用于该窗口：窗口类必须相等（写了才比较；进程匹配后续接入）。
@@ -342,6 +347,15 @@ pub unsafe fn run(
                             break;
                         }
                     }
+                    // 打开型对话框导航会重建控件树，缓存句柄失效：每轮重新解析一次
+                    if let Some(fc) = dialog::fresh_controls(dialog) {
+                        if let Some(cur) = dialog::read_current_dir(uia, &fc.toolbars, fc.breadcrumb) {
+                            if dialog::norm(&cur) == target_norm {
+                                navigated = true;
+                                break;
+                            }
+                        }
+                    }
                     crate::pump();
                     Sleep(30);
                 }
@@ -357,7 +371,12 @@ pub unsafe fn run(
                 if let Some(text) = original.clone() {
                     if IsWindow(Some(dialog)).as_bool() {
                         Sleep(200);
-                        if !dialog::set_text(c.edit, &text) {
+                        let edit = if IsWindow(Some(c.edit)).as_bool() {
+                            c.edit
+                        } else {
+                            dialog::fresh_controls(dialog).map(|fc| fc.edit).unwrap_or(c.edit)
+                        };
+                        if !dialog::set_text(edit, &text) {
                             return Some(JumpOutcome::SendFail("恢复原文件名失败".into()));
                         }
                     }

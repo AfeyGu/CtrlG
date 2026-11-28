@@ -14,6 +14,7 @@
 
 - 用户规则按 `id` 覆盖同名内置规则；新增规则直接生效，无需重启（热加载失败只记日志，保留旧规则）。
 - 多条规则同时命中：取 `requires` 条件最多的一条（最具体）；数量相同则**都不接管**并记日志——宁可漏不可错。
+  （实测必要性：`modern-open-save` 的判据只有 DefView+IDOK，AutoCAD 的另存为也满足它；不按“最具体”选，就会用现代规则的步骤去操作 CAD 的控件。）
 
 ## 2. 匹配（`match`）
 
@@ -68,8 +69,15 @@
 
 顺序执行，**不做循环、不做递归、不执行任意代码**。
 
+当前实现采用**具名步骤**（下方第一组），一个名字对应一段固定语义；带参数的动作（第二组）是下一步要补的形态，用于 WPS 这类需要控件定位与按键的场景。
+
 | 动作 | 语义 |
 | --- | --- |
+| `writeTargetPath` | 记下原文件名，写入「目标目录 + 尾分隔符」（实现见 `rules::run`） |
+| `notifyEditChange` | 向文件名框父组合框的父窗口补发 `CBN_EDITCHANGE`（现代对话框需要，AutoCAD 不需要） |
+| `triggerSubmit` | 向对话框发 `WM_COMMAND(IDOK, BN_CLICKED)` |
+| `awaitNavigation` | 轮询读回当前目录 == 目标，超时即失败 |
+| `restoreFilename` | 把原文件名写回文件名框 |
 | `setValue(target, value)` | `value` 取 `currentFolder`（目标目录 + 尾分隔符）/ `original`（跳转前原值）/ `{ "literal": "..." }` |
 | `uiaSet(target, value)` | 用 UIA `ValuePattern` 写入（Qt 自绘控件走这条） |
 | `command(id, lParam)` | 发 `WM_COMMAND`，`id` 为 `IDOK`/`IDCANCEL`，`lParam` 为 `buttonHandle` 或 `0` |

@@ -245,7 +245,7 @@ pub enum JumpOutcome {
 
 
 /// 解析失败/窗口失效时用旧的
-fn fresh_controls(dialog: HWND) -> Option<DlgControls> {
+pub(crate) fn fresh_controls(dialog: HWND) -> Option<DlgControls> {
     match resolve(dialog) {
         ResolveOutcome::FileDialog(c) => Some(c),
         _ => None,
