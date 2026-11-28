@@ -188,7 +188,8 @@ dialog.alive && filenameEdit.value == original
 
 ## 8.3 用户规则（已实现）
 
-- 目录：`%LOCALAPPDATA%\CtrlGules\*.json`；首次运行把内置规则各写一份过去当模板（已存在不覆盖）。
+- 目录：`%LOCALAPPDATA%\CtrlG
+ules\*.json`；首次运行把内置规则各写一份过去当模板（已存在不覆盖）。
 - 每次查询重新扫描该目录：**改完文件即生效，不用重启**。
 - 同 `id` 时用户规则覆盖内置；新增 `id` 则追加。解析失败只记日志，不影响其他规则。
 - 实现：`rules::effective_rules()` / `rules::seed_user_rules()`；单测覆盖「覆盖 / 新增 / 坏文件」三种情况。

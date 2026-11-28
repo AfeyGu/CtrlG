@@ -110,18 +110,34 @@ const BUILTIN: &[&str] = &[
     include_str!("../assets/rules/wps-save-as.json"),
 ];
 
-/// 用户规则目录：%LOCALAPPDATA%/CtrlG/rules。
+/// 规则目录，按优先级从高到低：
+/// 1. exe 同目录的 rules 子目录（便携部署，跟着程序走）
+/// 2. `%LOCALAPPDATA%/CtrlG/rules`（安装到 Program Files 时 exe 目录不可写，退回这里）
+pub fn rule_dirs() -> Vec<std::path::PathBuf> {
+    let mut dirs = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            dirs.push(parent.join("rules"));
+        }
+    }
+    if let Ok(base) = std::env::var("LOCALAPPDATA") {
+        dirs.push(std::path::PathBuf::from(base).join("CtrlG").join("rules"));
+    }
+    dirs
+}
+
+/// 兼容旧接口：返回第一个（最高优先级）规则目录。
 pub fn user_rules_dir() -> Option<std::path::PathBuf> {
-    let base = std::env::var("LOCALAPPDATA").ok()?;
-    Some(std::path::PathBuf::from(base).join("CtrlG").join("rules"))
+    rule_dirs().into_iter().next()
 }
 
 /// 首次运行把内置规则写成文件，供用户参考/修改；已存在的文件不覆盖。
 pub fn seed_user_rules() {
-    let Some(dir) = user_rules_dir() else { return };
-    if std::fs::create_dir_all(&dir).is_err() {
+    // 优先释放到 exe 同目录（便携）；不可写（如安装在 Program Files）则退回 LOCALAPPDATA
+    let Some(dir) = rule_dirs().into_iter().find(|dir| std::fs::create_dir_all(dir).is_ok())
+    else {
         return;
-    }
+    };
     let files = [
         ("modern-open-save.json", BUILTIN[0]),
         ("autocad-classic.json", BUILTIN[1]),
@@ -147,8 +163,18 @@ pub fn seed_user_rules() {
 
 /// 用户规则：逐文件解析，坏文件只记日志。
 pub fn user_rules() -> Vec<Rule> {
-    let Some(dir) = user_rules_dir() else { return Vec::new() };
-    let Ok(entries) = std::fs::read_dir(&dir) else { return Vec::new() };
+    let mut out = Vec::new();
+    // 顺序读所有目录，后面的（低优先级）先入，再由前面的覆盖，保证 exe 同目录优先
+    for dir in rule_dirs().into_iter().rev() {
+        out.extend(read_rules_in(&dir));
+    }
+    out.sort_by_key(|rule| rule.id.clone());
+    out.dedup_by_key(|rule| rule.id.clone());
+    out
+}
+
+fn read_rules_in(dir: &std::path::Path) -> Vec<Rule> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
     let mut out = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
