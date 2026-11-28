@@ -295,7 +295,8 @@ unsafe fn handle_foreground(hwnd: HWND, event_time: Option<u32>) {
     if app.busy {
         return;
     }
-    if name != "#32770" {
+    // 只处理两类：系统对话框，以及 WPS 这类自绘对话框（Qt）
+    if name != "#32770" && !crate::wps::matches(hwnd) {
         return;
     }
     if app.pending.is_some() {
