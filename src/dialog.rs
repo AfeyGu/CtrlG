@@ -120,7 +120,7 @@ fn from_rules(hwnd: HWND, cs: &[CtrlInfo]) -> Option<DlgControls> {
         })
         .collect();
     let class = class_of(hwnd);
-    if let Some(rule) = crate::rules::most_specific(crate::rules::builtin_rules(), &class, &ctrls) {
+    if let Some(rule) = crate::rules::most_specific(crate::rules::effective_rules(), &class, &ctrls) {
         let pick = |name: &str| -> Vec<HWND> {
             rule.targets
                 .get(name)

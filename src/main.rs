@@ -707,6 +707,8 @@ fn main() {
         let host_name: Vec<u16> = "CtrlGHostWnd".encode_utf16().chain([0]).collect();
         let popup_name: Vec<u16> = popup::POPUP_CLASS.encode_utf16().chain([0]).collect();
         register_class(&host_name, Some(host_proc), Default::default());
+        // 首次运行把内置规则释放到用户目录，方便照着改（docs/adapters.md §1）
+        rules::seed_user_rules();
         // 浮层没有边框，用系统投影把它和桌面分开。
         register_class(&popup_name, Some(popup::popup_proc), CS_DROPSHADOW);
 

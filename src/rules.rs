@@ -1,7 +1,7 @@
 //! 适配规则：引擎 + 规则（格式见 docs/adapters.md）。
 //!
-//! 当前落地范围：规则加载、匹配（窗口类 + requires 原子条件）、目标解析（win32 定位器 + 父链 + 全部候选）。
-//! 步骤执行（setValue/command/…）与 UIA 定位器在后续提交里接入。
+//! 规则来源：内置规则（编译进程序）+ 用户规则（%LOCALAPPDATA%/CtrlG/rules 下的 json），
+//! 同 id 时用户覆盖内置；每次查询都重新扫描目录，改文件后无需重启。
 
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -103,6 +103,71 @@ const BUILTIN: &[&str] = &[
     include_str!("../assets/rules/autocad-classic.json"),
 ];
 
+/// 用户规则目录：%LOCALAPPDATA%/CtrlG/rules。
+pub fn user_rules_dir() -> Option<std::path::PathBuf> {
+    let base = std::env::var("LOCALAPPDATA").ok()?;
+    Some(std::path::PathBuf::from(base).join("CtrlG").join("rules"))
+}
+
+/// 首次运行把内置规则写成文件，供用户参考/修改；已存在的文件不覆盖。
+pub fn seed_user_rules() {
+    let Some(dir) = user_rules_dir() else { return };
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let files = [
+        ("modern-open-save.json", BUILTIN[0]),
+        ("autocad-classic.json", BUILTIN[1]),
+    ];
+    let mut written = 0;
+    for (name, text) in files {
+        let path = dir.join(name);
+        if !path.exists() && std::fs::write(&path, text).is_ok() {
+            written += 1;
+        }
+    }
+    if written > 0 {
+        crate::log::log("规则", &format!("已释放 {written} 份内置规则到 {}", dir.display()));
+    }
+}
+
+/// 用户规则：逐文件解析，坏文件只记日志。
+pub fn user_rules() -> Vec<Rule> {
+    let Some(dir) = user_rules_dir() else { return Vec::new() };
+    let Ok(entries) = std::fs::read_dir(&dir) else { return Vec::new() };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        match serde_json::from_str::<Rule>(&text) {
+            Ok(rule) => out.push(rule),
+            Err(err) => crate::log::log(
+                "规则",
+                &format!("用户规则解析失败 {}：{err}", path.display()),
+            ),
+        }
+    }
+    out
+}
+
+/// 生效规则集：内置规则被同 id 的用户规则覆盖。
+pub fn effective_rules() -> Vec<Rule> {
+    let user = user_rules();
+    if user.is_empty() {
+        return builtin_rules();
+    }
+    let overridden: Vec<&str> = user.iter().map(|rule| rule.id.as_str()).collect();
+    let mut rules: Vec<Rule> = builtin_rules()
+        .into_iter()
+        .filter(|rule| !overridden.contains(&rule.id.as_str()))
+        .collect();
+    rules.extend(user);
+    rules
+}
+
 pub fn builtin_rules() -> Vec<Rule> {
     static CACHE: std::sync::OnceLock<Vec<Rule>> = std::sync::OnceLock::new();
     CACHE
@@ -147,7 +212,7 @@ pub fn most_specific(rules: Vec<Rule>, class: &str, ctrls: &[Ctrl]) -> Option<Ru
 pub unsafe fn matched(dialog: HWND) -> Option<Rule> {
     let ctrls = crate::dialog::ctrl_snapshot(dialog);
     let class = crate::dialog::class_of(dialog);
-    most_specific(builtin_rules(), &class, &ctrls)
+    most_specific(effective_rules(), &class, &ctrls)
 }
 
 /// 定位器解析：返回命中的子窗口（`all` 为 false 时只返回第一个）。
@@ -387,4 +452,38 @@ pub unsafe fn run(
     }
     let _ = SetForegroundWindow(dialog);
     Some(JumpOutcome::Success)
+}
+
+#[cfg(test)]
+mod user_rule_tests {
+    use super::*;
+
+    #[test]
+    fn user_rules_override_builtin_by_id_and_add_new_ones() {
+        let root = std::env::temp_dir().join(format!("ctrlg-rules-{}", std::process::id()));
+        let dir = root.join("CtrlG").join("rules");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let override_rule = r##"{"schema":1,"id":"modern-open-save","match":{"windowClass":"#32770","requires":[{"class":"X"}]},"steps":["restoreFilename"]}"##;
+        let extra_rule = r##"{"schema":1,"id":"custom-rule","match":{"windowClass":"Foo","requires":[{"class":"Y"}]}}"##;
+        std::fs::write(dir.join("modern-open-save.json"), override_rule).expect("write");
+        std::fs::write(dir.join("custom.json"), extra_rule).expect("write");
+        std::fs::write(dir.join("broken.json"), "{ not json").expect("write");
+
+        let previous = std::env::var("LOCALAPPDATA").ok();
+        std::env::set_var("LOCALAPPDATA", &root);
+
+        let rules = effective_rules();
+        let ids: Vec<&str> = rules.iter().map(|r| r.id.as_str()).collect();
+        assert!(ids.contains(&"custom-rule"), "新规则应生效: {ids:?}");
+        assert!(ids.contains(&"modern-open-save"));
+        let modern = rules.iter().find(|r| r.id == "modern-open-save").unwrap();
+        assert_eq!(modern.steps.len(), 1, "用户规则应覆盖内置");
+        assert!(ids.contains(&"autocad-classic"), "未被覆盖的内置规则保留");
+
+        match previous {
+            Some(value) => std::env::set_var("LOCALAPPDATA", value),
+            None => std::env::remove_var("LOCALAPPDATA"),
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
