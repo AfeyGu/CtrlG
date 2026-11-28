@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "id": "wps-save-as",
+  "dialect": "uia",
+  "match": {
+    "windowClass": "Qt5QWindowIcon",
+    "title": ["另存为", "保存", "打开", "选择文件"],
+    "requires": []
+  },
+  "targets": {
+    "filenameEdit": { "kind": "uia", "class": "kd::KDTextField" },
+    "breadcrumb": { "kind": "uia", "class": "kd::KDBreadcrumbGroup" },
+    "modeSwitch": { "kind": "uia", "class": "KcfdLocationListView" },
+    "breadcrumbEditor": { "kind": "uia", "class": "KcfdLocNavigationLineEdit" }
+  },
+  "steps": ["ensureLocalMode", "uiaSetPath", "pressReturn", "confirmPath"]
+}

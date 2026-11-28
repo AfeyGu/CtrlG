@@ -13,6 +13,9 @@ use windows::Win32::Foundation::HWND;
 pub struct Rule {
     pub schema: u32,
     pub id: String,
+    /// 引擎方言：`win32`（默认，靠 HWND 消息）或 `uia`（Qt 自绘，靠 UIA 元素）
+    #[serde(default)]
+    pub dialect: Option<String>,
     #[serde(rename = "match")]
     pub matcher: Matcher,
     #[serde(default)]
@@ -28,6 +31,9 @@ pub struct Matcher {
     pub process: Option<OneOrMany<String>>,
     #[serde(rename = "windowClass", default)]
     pub window_class: Option<String>,
+    /// 窗口标题（自绘对话框常用它区分「另存为/打开」和主窗口）
+    #[serde(default)]
+    pub title: Option<OneOrMany<String>>,
     #[serde(default)]
     pub requires: Vec<Atom>,
 }
@@ -101,6 +107,7 @@ pub struct Ctrl {
 const BUILTIN: &[&str] = &[
     include_str!("../assets/rules/modern-open-save.json"),
     include_str!("../assets/rules/autocad-classic.json"),
+    include_str!("../assets/rules/wps-save-as.json"),
 ];
 
 /// 用户规则目录：%LOCALAPPDATA%/CtrlG/rules。
@@ -118,6 +125,7 @@ pub fn seed_user_rules() {
     let files = [
         ("modern-open-save.json", BUILTIN[0]),
         ("autocad-classic.json", BUILTIN[1]),
+        ("wps-save-as.json", BUILTIN[2]),
     ];
     let mut written = 0;
     for (name, text) in files {
@@ -188,8 +196,18 @@ pub fn builtin_rules() -> Vec<Rule> {
 
 /// 规则是否适用于该窗口：窗口类必须相等（写了才比较；进程匹配后续接入）。
 pub fn matches(rule: &Rule, class: &str, ctrls: &[Ctrl]) -> bool {
+    matches_with_title(rule, class, ctrls, "")
+}
+
+/// 带窗口标题的匹配（标题为空时忽略 title 条件，供单测与无标题场景使用）。
+pub fn matches_with_title(rule: &Rule, class: &str, ctrls: &[Ctrl], title: &str) -> bool {
     if let Some(want) = &rule.matcher.window_class {
         if want != class {
+            return false;
+        }
+    }
+    if let Some(titles) = &rule.matcher.title {
+        if !titles.values().iter().any(|want| want == title) {
             return false;
         }
     }
@@ -212,7 +230,28 @@ pub fn most_specific(rules: Vec<Rule>, class: &str, ctrls: &[Ctrl]) -> Option<Ru
 pub unsafe fn matched(dialog: HWND) -> Option<Rule> {
     let ctrls = crate::dialog::ctrl_snapshot(dialog);
     let class = crate::dialog::class_of(dialog);
-    most_specific(effective_rules(), &class, &ctrls)
+    let title = crate::dialog::title_of(dialog);
+    most_specific_titled(effective_rules(), &class, &ctrls, &title)
+}
+
+/// 与 `most_specific` 相同，但把窗口标题一并参与匹配。
+pub fn most_specific_titled(rules: Vec<Rule>, class: &str, ctrls: &[Ctrl], title: &str) -> Option<Rule> {
+    let mut hits: Vec<Rule> = rules
+        .into_iter()
+        .filter(|rule| matches_with_title(rule, class, ctrls, title))
+        .collect();
+    let max = hits.iter().map(|rule| rule.matcher.requires.len()).max()?;
+    hits.retain(|rule| rule.matcher.requires.len() == max);
+    if hits.len() > 1 {
+        crate::log::log("规则", &format!("{} 条同等具体的规则命中，不接管：{}", hits.len(), hits.iter().map(|r| r.id.as_str()).collect::<Vec<_>>().join("/")));
+        return None;
+    }
+    hits.pop()
+}
+
+/// 这条规则是不是 UIA 方言（Qt 自绘）。
+pub fn is_uia(rule: &Rule) -> bool {
+    rule.dialect.as_deref() == Some("uia")
 }
 
 /// 定位器解析：返回命中的子窗口（`all` 为 false 时只返回第一个）。
@@ -286,12 +325,25 @@ mod tests {
     #[test]
     fn builtin_rule_parses_and_matches_modern_dialog() {
         let rules = builtin_rules();
-        assert_eq!(rules.len(), 2);
+        assert_eq!(rules.len(), 3);
         let rule = rules.iter().find(|r| r.id == "modern-open-save").unwrap();
         assert_eq!(rule.id, "modern-open-save");
         assert!(matches(rule, "#32770", &tree()));
         assert!(!matches(rule, "#32770", &tree()[..2]));
         assert!(!matches(rule, "Notepad", &tree()));
+    }
+
+    #[test]
+    fn wps_rule_matches_by_class_and_title_only() {
+        let rules = builtin_rules();
+        let rule = rules.iter().find(|r| r.id == "wps-save-as").expect("wps rule");
+        assert!(is_uia(rule));
+        assert!(matches_with_title(rule, "Qt5QWindowIcon", &[], "另存为"));
+        assert!(matches_with_title(rule, "Qt5QWindowIcon", &[], "打开"));
+        assert!(!matches_with_title(rule, "Qt5QWindowIcon", &[], "WPS Office"));
+        assert!(!matches_with_title(rule, "Notepad", &[], "另存为"));
+        assert_eq!(rule.steps, vec!["ensureLocalMode", "uiaSetPath", "pressReturn", "confirmPath"]);
+        assert_eq!(rule.targets["filenameEdit"].locators()[0].atom.class.as_deref(), Some("kd::KDTextField"));
     }
 
     #[test]
@@ -357,6 +409,9 @@ pub unsafe fn run(
 
     if rule.steps.is_empty() {
         return None;
+    }
+    if is_uia(rule) {
+        return Some(run_uia(uia, dialog, rule, target));
     }
     const WM_COMMAND: u32 = 0x0111;
     const CBN_EDITCHANGE: usize = 5;
@@ -486,4 +541,82 @@ mod user_rule_tests {
         }
         let _ = std::fs::remove_dir_all(&root);
     }
+}
+
+/// UIA 方言的步骤执行：Qt 自绘对话框没有 HWND，动作全部通过 UIA/鼠标/按键完成。
+unsafe fn run_uia(
+    uia: &windows::Win32::UI::Accessibility::IUIAutomation,
+    dialog: HWND,
+    rule: &Rule,
+    target: &str,
+) -> crate::dialog::JumpOutcome {
+    use crate::dialog::JumpOutcome;
+    use crate::wps;
+
+    let mut folder = target.to_string();
+    if !folder.ends_with('\\') {
+        folder.push('\\');
+    }
+    let mut landed: Option<String> = None;
+    for step in &rule.steps {
+        let name = step.clone();
+        match name.as_str() {
+            "ensureLocalMode" => {
+                if !wps::switch_to_local(uia, dialog) {
+                    return JumpOutcome::SendFail("WPS 仍在云端模式，无法跳转".into());
+                }
+            }
+            "uiaSetPath" => {
+                let Some(element) = uia_element(rule, "filenameEdit", uia, dialog) else {
+                    return JumpOutcome::SendFail("文件名框未找到".into());
+                };
+                if !crate::uia::set_value(&element, &folder) {
+                    return JumpOutcome::SendFail("文件名框写入失败".into());
+                }
+            }
+            "pressReturn" => {
+                let _ = windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow(dialog);
+                wps::key(0x0D);
+                std::thread::sleep(std::time::Duration::from_millis(700));
+            }
+            "confirmPath" => {
+                let want = crate::dialog::norm(target);
+                for _ in 0..4 {
+                    landed = wps::read_breadcrumb(uia, dialog);
+                    if landed.as_deref().map(crate::dialog::norm) == Some(want.clone()) {
+                        return JumpOutcome::Success;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                }
+                crate::log::log(
+                    "WPS",
+                    &format!("导航未确认：读到 {landed:?}，目标 {target}"),
+                );
+                return if windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(dialog)).as_bool() {
+                    JumpOutcome::NotConsumed
+                } else {
+                    JumpOutcome::DialogGone
+                };
+            }
+            other => crate::log::log("规则", &format!("UIA 方言不支持步骤 {other}，跳过")),
+        }
+    }
+    JumpOutcome::Success
+}
+
+/// 规则里的 UIA 目标元素：按类名在对话框子树里找。
+fn uia_element(
+    rule: &Rule,
+    name: &str,
+    uia: &windows::Win32::UI::Accessibility::IUIAutomation,
+    dialog: HWND,
+) -> Option<windows::Win32::UI::Accessibility::IUIAutomationElement> {
+    let spec = rule.targets.get(name)?;
+    let locs = spec.locators();
+    let loc = locs.first()?;
+    if loc.kind != "uia" {
+        return None;
+    }
+    let class = loc.atom.class.clone()?;
+    crate::uia::find_by_class(uia, dialog.0 as isize, &class)
 }

@@ -35,13 +35,13 @@ pub fn matches(hwnd: HWND) -> bool {
 
 /// 读当前目录：只读，不改变用户的模式。
 /// 云端模式没有面包屑 → 返回 None（表示「当前目录未知」），绝不替用户切到本地。
-pub fn current_dir(uia: &IUIAutomation, dialog: HWND) -> Option<String> {
+pub(crate) fn current_dir(uia: &IUIAutomation, dialog: HWND) -> Option<String> {
     uia::find_by_class(uia, dialog.0 as isize, BREADCRUMB_CLASS)?;
     read_breadcrumb(uia, dialog)
 }
 
 /// 跳转：切本地模式 → 写路径 → 回车 → 读回确认。
-pub fn jump(uia: &IUIAutomation, dialog: HWND, target: &str) -> JumpOutcome {
+pub(crate) fn jump(uia: &IUIAutomation, dialog: HWND, target: &str) -> JumpOutcome {
     if uia::find_by_class(uia, dialog.0 as isize, BREADCRUMB_CLASS).is_none()
         && !switch_to_local(uia, dialog)
     {
@@ -95,7 +95,7 @@ pub fn jump(uia: &IUIAutomation, dialog: HWND, target: &str) -> JumpOutcome {
 
 /// 云端模式 → 本地模式：按侧边栏条目的 UIA 矩形逐个试（前两项是云盘，跳过），
 /// 以「面包屑出现」为成功判据。这样不依赖固定索引与 DPI。
-fn switch_to_local(uia: &IUIAutomation, dialog: HWND) -> bool {
+pub(crate) fn switch_to_local(uia: &IUIAutomation, dialog: HWND) -> bool {
     let Some(list) = uia::find_by_class(uia, dialog.0 as isize, NAV_LIST_CLASS) else {
         crate::log::log("WPS", "侧边栏列表未找到");
         return false;
@@ -121,7 +121,7 @@ fn switch_to_local(uia: &IUIAutomation, dialog: HWND) -> bool {
 }
 
 /// 点面包屑末端 → 读路径输入框 → 一次 Esc。
-fn read_breadcrumb(uia: &IUIAutomation, dialog: HWND) -> Option<String> {
+pub(crate) fn read_breadcrumb(uia: &IUIAutomation, dialog: HWND) -> Option<String> {
     let crumbs = uia::find_by_class(uia, dialog.0 as isize, BREADCRUMB_CLASS)?;
     let kids = uia::children(&crumbs, uia);
     let last = kids.last()?;
@@ -135,7 +135,7 @@ fn read_breadcrumb(uia: &IUIAutomation, dialog: HWND) -> Option<String> {
     value
 }
 
-fn click(x: i32, y: i32) {
+pub(crate) fn click(x: i32, y: i32) {
     unsafe {
         let _ = SetCursorPos(x, y);
         mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
@@ -143,7 +143,7 @@ fn click(x: i32, y: i32) {
     }
 }
 
-fn key(vk: u16) {
+pub(crate) fn key(vk: u16) {
     unsafe {
         keybd_event(vk as u8, 0, Default::default(), 0);
         keybd_event(vk as u8, 0, KEYEVENTF_KEYUP, 0);

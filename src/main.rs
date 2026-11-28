@@ -296,7 +296,8 @@ unsafe fn handle_foreground(hwnd: HWND, event_time: Option<u32>) {
         return;
     }
     // 只处理两类：系统对话框，以及 WPS 这类自绘对话框（Qt）
-    if name != "#32770" && !crate::wps::matches(hwnd) {
+    // 非系统对话框只有在规则认领时才继续（WPS 这类自绘对话框由 wps-save-as.json 认领）
+    if name != "#32770" && crate::rules::matched(hwnd).is_none() {
         return;
     }
     if app.pending.is_some() {
@@ -334,7 +335,7 @@ unsafe fn tick_detect() {
     };
     let hwnd = HWND(ph as *mut _);
     if !IsWindow(Some(hwnd)).as_bool()
-        || (dialog::class_of(hwnd) != "#32770" && !crate::wps::matches(hwnd))
+        || (dialog::class_of(hwnd) != "#32770" && crate::rules::matched(hwnd).is_none())
     {
         cancel_detect();
         return;

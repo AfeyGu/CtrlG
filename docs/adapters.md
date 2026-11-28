@@ -186,6 +186,21 @@ dialog.alive && filenameEdit.value == original
 }
 ```
 
+## 8.3 用户规则（已实现）
+
+- 目录：`%LOCALAPPDATA%\CtrlGules\*.json`；首次运行把内置规则各写一份过去当模板（已存在不覆盖）。
+- 每次查询重新扫描该目录：**改完文件即生效，不用重启**。
+- 同 `id` 时用户规则覆盖内置；新增 `id` 则追加。解析失败只记日志，不影响其他规则。
+- 实现：`rules::effective_rules()` / `rules::seed_user_rules()`；单测覆盖「覆盖 / 新增 / 坏文件」三种情况。
+
+## 8.4 方言：win32 与 uia（已实现）
+
+- `dialect: "win32"`（缺省）：靠 HWND 与 `WM_SETTEXT`/`WM_COMMAND`，适用现代对话框与 AutoCAD。
+- `dialect: "uia"`：靠 UIA 元素、鼠标与按键，适用 WPS 这类 Qt 自绘对话框；此时 `targets` 用 `kind: "uia"` + `class`。
+- 匹配多了 `title`（窗口标题，字符串或数组）：自绘对话框常靠标题区分「另存为/打开」与主窗口。
+- UIA 方言的具名步骤：`ensureLocalMode`（切本地，失败即报「仍在云端模式」）、`uiaSetPath`（写「目录+尾分隔符」）、`pressReturn`、`confirmPath`（轮询 4 次读面包屑确认）。
+- WPS 的规则文件是 `assets/rules/wps-save-as.json`（同时会释放到用户目录）；`src/wps.rs` 只保留动作实现。
+
 ## 8.4 实现注意事项（验收踩出来的）
 
 - **轮询里只做常数级工作**：内置规则必须静态缓存（`OnceLock`），不能在每轮里重新解析 JSON；

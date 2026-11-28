@@ -64,6 +64,15 @@ struct CtrlInfo {
     vis: bool,
 }
 
+/// 窗口标题（规则匹配用）。
+pub fn title_of(hwnd: HWND) -> String {
+    unsafe {
+        let mut buf = [0u16; 256];
+        let n = windows::Win32::UI::WindowsAndMessaging::GetWindowTextW(hwnd, &mut buf);
+        String::from_utf16_lossy(&buf[..n.max(0) as usize])
+    }
+}
+
 pub fn class_of(hwnd: HWND) -> String {
     unsafe {
         let mut buf = [0u16; 64];
@@ -157,7 +166,7 @@ fn from_rules(hwnd: HWND, cs: &[CtrlInfo]) -> Option<DlgControls> {
 pub fn resolve(hwnd: HWND) -> ResolveOutcome {
     unsafe {
         if class_of(hwnd) != "#32770" {
-            if crate::wps::matches(hwnd) {
+            if crate::rules::matched(hwnd).is_some_and(|rule| crate::rules::is_uia(&rule)) {
                 return ResolveOutcome::FileDialog(DlgControls {
                     wps: true,
                     defview: HWND::default(),
@@ -297,6 +306,13 @@ pub unsafe fn jump(
         }
     }
     if c.wps {
+        // 有规则就走规则（WPS 的步骤写在 wps-save-as.json 里），没有则退回内置实现
+        if let Some(rule) = crate::rules::matched(dialog) {
+            if let Some(out) = crate::rules::run(uia, dialog, c, &rule, target) {
+                crate::log::log("规则", &format!("{} 执行跳转 hwnd={:#x}", rule.id, dialog.0 as isize));
+                return out;
+            }
+        }
         return crate::wps::jump(uia, dialog, target);
     }
     let Some(original) = get_text(c.edit) else {
