@@ -333,7 +333,9 @@ unsafe fn tick_detect() {
         (p.hwnd, p.deadline)
     };
     let hwnd = HWND(ph as *mut _);
-    if !IsWindow(Some(hwnd)).as_bool() || dialog::class_of(hwnd) != "#32770" {
+    if !IsWindow(Some(hwnd)).as_bool()
+        || (dialog::class_of(hwnd) != "#32770" && !crate::wps::matches(hwnd))
+    {
         cancel_detect();
         return;
     }
@@ -500,7 +502,7 @@ unsafe fn show_directories(
     mut dirs: Vec<sources::Directory>,
 ) {
     let h = hwnd.0 as isize;
-    let (pid, tid, toolbars, breadcrumb, uia) = {
+    let (pid, tid, toolbars, breadcrumb, is_wps, uia) = {
         let state = app();
         let Some(session) = state.session.as_ref().filter(|s| s.hwnd == h) else {
             return;
@@ -511,10 +513,15 @@ unsafe fn show_directories(
             session.tid,
             session.controls.toolbars.clone(),
             session.controls.breadcrumb,
+            session.controls.wps,
             uia,
         )
     };
-    let current = dialog::read_current_dir(&uia, &toolbars, breadcrumb);
+    let current = if is_wps {
+        crate::wps::current_dir(&uia, HWND(h as *mut _))
+    } else {
+        dialog::read_current_dir(&uia, &toolbars, breadcrumb)
+    };
     if current.is_some() {
         dirs.splice(..0, sources::collect_explorer());
     } else {
