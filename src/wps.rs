@@ -36,6 +36,12 @@ pub fn matches(hwnd: HWND) -> bool {
 /// 读当前目录：只读，不改变用户的模式。
 /// 云端模式没有面包屑 → 返回 None（表示「当前目录未知」），绝不替用户切到本地。
 pub(crate) fn current_dir(uia: &IUIAutomation, dialog: HWND) -> Option<String> {
+    // 读法完全由规则的 reader 决定（哪个元素、要不要点开、读完按什么键）
+    if let Some(rule) = unsafe { crate::rules::matched(dialog) } {
+        if let Some(spec) = rule.reader.as_ref() {
+            return unsafe { crate::rules::read_by_spec(uia, dialog, &rule, spec) };
+        }
+    }
     uia::find_by_class(uia, dialog.0 as isize, BREADCRUMB_CLASS)?;
     read_breadcrumb(uia, dialog)
 }

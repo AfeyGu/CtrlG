@@ -80,3 +80,22 @@ pub fn children(el: &IUIAutomationElement, uia: &IUIAutomation) -> Vec<IUIAutoma
             .collect()
     }
 }
+
+/// 在屏幕坐标点一下（通用动作，任何自绘界面都可能用到）。
+pub fn click(x: i32, y: i32) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{mouse_event, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP};
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::SetCursorPos(x, y);
+        mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+        mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+    }
+}
+
+/// 按一次键（通用动作）。
+pub fn key(vk: u16) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{keybd_event, KEYEVENTF_KEYUP};
+    unsafe {
+        keybd_event(vk as u8, 0, Default::default(), 0);
+        keybd_event(vk as u8, 0, KEYEVENTF_KEYUP, 0);
+    }
+}

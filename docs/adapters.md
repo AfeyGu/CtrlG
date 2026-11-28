@@ -199,8 +199,17 @@ ules\*.json`；首次运行把内置规则各写一份过去当模板（已存�
 - `dialect: "win32"`（缺省）：靠 HWND 与 `WM_SETTEXT`/`WM_COMMAND`，适用现代对话框与 AutoCAD。
 - `dialect: "uia"`：靠 UIA 元素、鼠标与按键，适用 WPS 这类 Qt 自绘对话框；此时 `targets` 用 `kind: "uia"` + `class`。
 - 匹配多了 `title`（窗口标题，字符串或数组）：自绘对话框常靠标题区分「另存为/打开」与主窗口。
-- UIA 方言的具名步骤：`ensureLocalMode`（切本地，失败即报「仍在云端模式」）、`uiaSetPath`（写「目录+尾分隔符」）、`pressReturn`、`confirmPath`（轮询 4 次读面包屑确认）。
-- WPS 的规则文件是 `assets/rules/wps-save-as.json`（同时会释放到用户目录）；`src/wps.rs` 只保留动作实现。
+- UIA 方言的**通用动作**（引擎不认识任何具体软件，一切选择来自规则）：
+  | 动作 | 作用 | 关键字段 |
+  | --- | --- | --- |
+  | `setValue` | 给元素写值 | `element` + `value`（支持 `{target}` `{targetFolder}`） |
+  | `press` | 按键 | `key`(return/esc/tab) `ms` |
+  | `sleep` | 等待 | `ms` |
+  | `clickList` | 列表逐个点，直到出现某元素 | `list` `skip` `minHeight` `untilExists` `whenMissing` `ms` |
+  | `capture` | 读一次路径存起来 | `check.readPath` |
+  | `waitUntil` | 轮询直到条件成立 | `check{exists,missing,readPath,equals}` `timeout` `interval` |
+- **读路径**（`reader` / `check.readPath`）也由规则描述：`requires`(守卫元素) / `reveal.clickRight`(点开方式) / `read`(读哪个元素) / `closeKey`(读完按什么键)。
+- WPS 的规则文件 `assets/rules/wps-save-as.json` 就是这套动作的一个实例：切本地=`clickList`，跳转=`setValue`+`press`，确认=`waitUntil`+`equals`。改类名、改顺序、改超时都只改 json。
 
 ## 8.4 实现注意事项（验收踩出来的）
 

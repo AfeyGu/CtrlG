@@ -13,5 +13,37 @@
     "modeSwitch": { "kind": "uia", "class": "KcfdLocationListView" },
     "breadcrumbEditor": { "kind": "uia", "class": "KcfdLocNavigationLineEdit" }
   },
-  "steps": ["ensureLocalMode", "uiaSetPath", "pressReturn", "confirmPath"]
+  "reader": {
+    "requires": "breadcrumb",
+    "reveal": { "clickRight": "breadcrumb" },
+    "read": "breadcrumbEditor",
+    "closeKey": "esc"
+  },
+  "steps": [
+    {
+      "op": "clickList",
+      "list": "modeSwitch",
+      "skip": 3,
+      "minHeight": 30,
+      "untilExists": "breadcrumb",
+      "ms": 700,
+      "whenMissing": "breadcrumb"
+    },
+    { "op": "setValue", "element": "filenameEdit", "value": "{targetFolder}" },
+    { "op": "press", "key": "return", "ms": 700 },
+    {
+      "op": "waitUntil",
+      "timeout": 2500,
+      "interval": 400,
+      "check": {
+        "readPath": {
+          "requires": "breadcrumb",
+          "reveal": { "clickRight": "breadcrumb" },
+          "read": "breadcrumbEditor",
+          "closeKey": "esc"
+        },
+        "equals": "{target}"
+      }
+    }
+  ]
 }

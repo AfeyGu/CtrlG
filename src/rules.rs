@@ -20,9 +20,86 @@ pub struct Rule {
     pub matcher: Matcher,
     #[serde(default)]
     pub targets: HashMap<String, TargetSpec>,
-    /// 跳转步骤，按顺序执行；未列出的步骤不执行（格式见 docs/adapters.md）
+    /// 跳转步骤：字符串=内置具名步骤（win32 方言用），对象=通用动作（uia 方言用）
     #[serde(default)]
-    pub steps: Vec<String>,
+    pub steps: Vec<Step>,
+    /// UIA 方言的「读当前路径」说明：读哪个元素、要不要先点开、读完按什么键收起
+    #[serde(default)]
+    pub reader: Option<ReadSpec>,
+}
+
+/// 一步动作：要么是具名步骤（`"writeTargetPath"`），要么是通用动作对象（`{"op":"setValue",...}`）。
+#[derive(Debug, Deserialize, Clone)]
+#[serde(untagged)]
+pub enum Step {
+    Name(String),
+    Op(Op),
+}
+
+/// 通用动作：引擎只认这些 op，具体点哪个窗口、哪个控件由规则文件指定。
+#[derive(Debug, Deserialize, Clone)]
+pub struct Op {
+    pub op: String,
+    #[serde(default)]
+    pub element: Option<String>,
+    #[serde(default)]
+    pub value: Option<String>,
+    #[serde(default)]
+    pub key: Option<String>,
+    #[serde(default)]
+    pub ms: Option<u64>,
+    #[serde(default)]
+    pub timeout: Option<u64>,
+    #[serde(default)]
+    pub interval: Option<u64>,
+    /// 列表类控件：按子元素顺序点击
+    #[serde(default)]
+    pub list: Option<String>,
+    /// 跳过前 N 个可点条目
+    #[serde(default)]
+    pub skip: Option<usize>,
+    #[serde(rename = "minHeight", default)]
+    pub min_height: Option<i32>,
+    #[serde(rename = "untilExists", default)]
+    pub until_exists: Option<String>,
+    /// 只有该元素不存在时才执行本步（条件执行）
+    #[serde(rename = "whenMissing", default)]
+    pub when_missing: Option<String>,
+    #[serde(default)]
+    pub check: Option<Check>,
+}
+
+/// 等待/校验的条件。
+#[derive(Debug, Deserialize, Clone)]
+pub struct Check {
+    #[serde(default)]
+    pub exists: Option<String>,
+    #[serde(default)]
+    pub missing: Option<String>,
+    #[serde(rename = "readPath", default)]
+    pub read_path: Option<ReadSpec>,
+    /// 与读出值比较（支持 `{target}` 占位符）
+    #[serde(default)]
+    pub equals: Option<String>,
+}
+
+/// 「读一个路径」的通用说明：可选的前置条件、点开方式、读哪个元素、读完按什么键。
+#[derive(Debug, Deserialize, Clone)]
+pub struct ReadSpec {
+    #[serde(default)]
+    pub requires: Option<String>,
+    #[serde(default)]
+    pub reveal: Option<Reveal>,
+    pub read: String,
+    #[serde(rename = "closeKey", default)]
+    pub close_key: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+pub struct Reveal {
+    /// 点该元素最后一个子元素的右侧（面包屑展开为输入框）
+    #[serde(rename = "clickRight", default)]
+    pub click_right: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -374,7 +451,10 @@ mod tests {
         assert!(matches_with_title(rule, "Qt5QWindowIcon", &[], "打开"));
         assert!(!matches_with_title(rule, "Qt5QWindowIcon", &[], "WPS Office"));
         assert!(!matches_with_title(rule, "Notepad", &[], "另存为"));
-        assert_eq!(rule.steps, vec!["ensureLocalMode", "uiaSetPath", "pressReturn", "confirmPath"]);
+        assert_eq!(rule.steps.len(), 4);
+        assert!(matches!(rule.steps[0], Step::Op(ref op) if op.op == "clickList"));
+        let reader = rule.reader.as_ref().expect("reader");
+        assert_eq!(reader.read, "breadcrumbEditor");
         assert_eq!(rule.targets["filenameEdit"].locators()[0].atom.class.as_deref(), Some("kd::KDTextField"));
     }
 
@@ -455,7 +535,11 @@ pub unsafe fn run(
     let mut original: Option<String> = None;
 
     for step in &rule.steps {
-        match step.as_str() {
+        let Step::Name(name) = step else {
+            crate::log::log("规则", "win32 方言不支持对象动作，跳过");
+            continue;
+        };
+        match name.as_str() {
             "writeTargetPath" => {
                 let Some(text) = dialog::get_text(c.edit) else {
                     return Some(JumpOutcome::SendFail("读原文件名失败".into()));
@@ -575,7 +659,8 @@ mod user_rule_tests {
     }
 }
 
-/// UIA 方言的步骤执行：Qt 自绘对话框没有 HWND，动作全部通过 UIA/鼠标/按键完成。
+/// UIA 方言：逐条执行规则里的通用动作。引擎不知道 WPS、也不知道类名，
+/// 一切「读哪个、点哪个、按什么键」都来自规则文件。
 unsafe fn run_uia(
     uia: &windows::Win32::UI::Accessibility::IUIAutomation,
     dialog: HWND,
@@ -583,57 +668,238 @@ unsafe fn run_uia(
     target: &str,
 ) -> crate::dialog::JumpOutcome {
     use crate::dialog::JumpOutcome;
-    use crate::wps;
 
     let mut folder = target.to_string();
     if !folder.ends_with('\\') {
         folder.push('\\');
     }
-    let mut landed: Option<String> = None;
+    let mut ctx = Ctx {
+        uia,
+        dialog,
+        rule,
+        target: target.to_string(),
+        folder,
+        captured: None,
+    };
     for step in &rule.steps {
-        let name = step.clone();
-        match name.as_str() {
-            "ensureLocalMode" => {
-                if !wps::switch_to_local(uia, dialog) {
-                    return JumpOutcome::SendFail("WPS 仍在云端模式，无法跳转".into());
-                }
+        let op = match step {
+            Step::Op(op) => op.clone(),
+            Step::Name(name) => {
+                crate::log::log("规则", &format!("uia 方言不认识具名步骤 {name}，跳过"));
+                continue;
             }
-            "uiaSetPath" => {
-                let Some(element) = uia_element(rule, "filenameEdit", uia, dialog) else {
-                    return JumpOutcome::SendFail("文件名框未找到".into());
-                };
-                if !crate::uia::set_value(&element, &folder) {
-                    return JumpOutcome::SendFail("文件名框写入失败".into());
-                }
-            }
-            "pressReturn" => {
-                let _ = windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow(dialog);
-                wps::key(0x0D);
-                std::thread::sleep(std::time::Duration::from_millis(700));
-            }
-            "confirmPath" => {
-                let want = crate::dialog::norm(target);
-                for _ in 0..4 {
-                    landed = wps::read_breadcrumb(uia, dialog);
-                    if landed.as_deref().map(crate::dialog::norm) == Some(want.clone()) {
-                        return JumpOutcome::Success;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(500));
-                }
-                crate::log::log(
-                    "WPS",
-                    &format!("导航未确认：读到 {landed:?}，目标 {target}"),
-                );
-                return if windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(dialog)).as_bool() {
-                    JumpOutcome::NotConsumed
-                } else {
-                    JumpOutcome::DialogGone
-                };
-            }
-            other => crate::log::log("规则", &format!("UIA 方言不支持步骤 {other}，跳过")),
+        };
+        if let Err(outcome) = exec(&mut ctx, &op) {
+            return outcome;
         }
     }
     JumpOutcome::Success
+}
+
+struct Ctx<'a> {
+    uia: &'a windows::Win32::UI::Accessibility::IUIAutomation,
+    dialog: HWND,
+    rule: &'a Rule,
+    target: String,
+    folder: String,
+    captured: Option<String>,
+}
+
+/// 展开 `{target}` / `{targetFolder}` 占位符。
+fn expand(value: &str, ctx: &Ctx) -> String {
+    value
+        .replace("{target}", &ctx.target)
+        .replace("{targetFolder}", &ctx.folder)
+}
+
+unsafe fn exec(ctx: &mut Ctx, op: &Op) -> Result<(), crate::dialog::JumpOutcome> {
+    use crate::dialog::JumpOutcome;
+    use windows::Win32::UI::WindowsAndMessaging::IsWindow;
+
+    match op.op.as_str() {
+        "setValue" => {
+            let Some(name) = op.element.as_deref() else {
+                return Err(JumpOutcome::SendFail("setValue 缺少 element".into()));
+            };
+            let Some(element) = uia_element(ctx.rule, name, ctx.uia, ctx.dialog) else {
+                return Err(JumpOutcome::SendFail(format!("控件 {name} 未找到")));
+            };
+            let text = expand(op.value.as_deref().unwrap_or(""), ctx);
+            if !crate::uia::set_value(&element, &text) {
+                return Err(JumpOutcome::SendFail(format!("控件 {name} 写入失败")));
+            }
+            Ok(())
+        }
+        "press" => {
+            let _ = windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow(ctx.dialog);
+            let vk = match op.key.as_deref().unwrap_or("return") {
+                "return" => 0x0D,
+                "esc" => 0x1B,
+                "tab" => 0x09,
+                other => {
+                    crate::log::log("规则", &format!("未知按键 {other}"));
+                    0x0D
+                }
+            };
+            crate::uia::key(vk);
+            std::thread::sleep(std::time::Duration::from_millis(op.ms.unwrap_or(600)));
+            Ok(())
+        }
+        "sleep" => {
+            std::thread::sleep(std::time::Duration::from_millis(op.ms.unwrap_or(300)));
+            Ok(())
+        }
+        "capture" => {
+            let Some(spec) = op.check.as_ref().and_then(|c| c.read_path.clone()) else {
+                return Err(JumpOutcome::SendFail("capture 缺少 check.readPath".into()));
+            };
+            ctx.captured = read_path(ctx, &spec);
+            Ok(())
+        }
+        "waitUntil" => {
+            let Some(check) = op.check.clone() else {
+                return Err(JumpOutcome::SendFail("waitUntil 缺少 check".into()));
+            };
+            let timeout = op.timeout.unwrap_or(2500);
+            let interval = op.interval.unwrap_or(300);
+            let started = std::time::Instant::now();
+            loop {
+                if check_once(ctx, &check) {
+                    return Ok(());
+                }
+                if started.elapsed().as_millis() as u64 >= timeout {
+                    break;
+                }
+                crate::pump();
+                std::thread::sleep(std::time::Duration::from_millis(interval));
+            }
+            crate::log::log(
+                "规则",
+                &format!(
+                    "等待超时（{timeout}ms）：读到 {:?}，目标 {}",
+                    ctx.captured, ctx.target
+                ),
+            );
+            if IsWindow(Some(ctx.dialog)).as_bool() {
+                Err(JumpOutcome::NotConsumed)
+            } else {
+                Err(JumpOutcome::DialogGone)
+            }
+        }
+        "clickList" => {
+            let Some(name) = op.list.as_deref() else {
+                return Err(JumpOutcome::SendFail("clickList 缺少 list".into()));
+            };
+            if let Some(guard) = op.when_missing.as_deref() {
+                if uia_element(ctx.rule, guard, ctx.uia, ctx.dialog).is_some() {
+                    return Ok(());
+                }
+            }
+            let Some(list) = uia_element(ctx.rule, name, ctx.uia, ctx.dialog) else {
+                return Err(JumpOutcome::SendFail(format!("列表 {name} 未找到")));
+            };
+            let min_height = op.min_height.unwrap_or(30);
+            let skip = op.skip.unwrap_or(0);
+            let items = crate::uia::children(&list, ctx.uia);
+            let mut clicked = 0;
+            for (index, item) in items.iter().enumerate() {
+                let Some(rect) = crate::uia::rect_of(item) else { continue };
+                if rect.bottom - rect.top < min_height || index < skip {
+                    continue;
+                }
+                crate::uia::click((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2);
+                clicked += 1;
+                std::thread::sleep(std::time::Duration::from_millis(op.ms.unwrap_or(700)));
+                if let Some(until) = op.until_exists.as_deref() {
+                    if uia_element(ctx.rule, until, ctx.uia, ctx.dialog).is_some() {
+                        crate::log::log("规则", &format!("点击第 {index} 项后出现 {until}"));
+                        return Ok(());
+                    }
+                } else {
+                    return Ok(());
+                }
+            }
+            Err(JumpOutcome::SendFail(format!("点击 {clicked} 项后仍未出现目标控件")))
+        }
+        other => {
+            crate::log::log("规则", &format!("未知动作 {other}，跳过"));
+            Ok(())
+        }
+    }
+}
+
+unsafe fn check_once(ctx: &mut Ctx, check: &Check) -> bool {
+    if let Some(name) = check.exists.as_deref() {
+        if uia_element(ctx.rule, name, ctx.uia, ctx.dialog).is_none() {
+            return false;
+        }
+    }
+    if let Some(name) = check.missing.as_deref() {
+        if uia_element(ctx.rule, name, ctx.uia, ctx.dialog).is_some() {
+            return false;
+        }
+    }
+    if let Some(spec) = check.read_path.as_ref() {
+        ctx.captured = read_path(ctx, spec);
+        if let Some(expect) = check.equals.as_deref() {
+            let want = expand(expect, ctx);
+            let ok = ctx
+                .captured
+                .as_deref()
+                .is_some_and(|got| crate::dialog::norm(got) == crate::dialog::norm(&want));
+            if !ok {
+                return false;
+            }
+        } else if ctx.captured.is_none() {
+            return false;
+        }
+    }
+    true
+}
+
+/// 供外部（读当前目录）调用：按规则里的 reader 说明读一条路径。
+pub unsafe fn read_by_spec(
+    uia: &windows::Win32::UI::Accessibility::IUIAutomation,
+    dialog: HWND,
+    rule: &Rule,
+    spec: &ReadSpec,
+) -> Option<String> {
+    let mut ctx = Ctx {
+        uia,
+        dialog,
+        rule,
+        target: String::new(),
+        folder: String::new(),
+        captured: None,
+    };
+    read_path(&mut ctx, spec)
+}
+
+/// 按规则说明读一条路径：可选守卫元素、可选「点开」动作、读指定元素、按指定键收起。
+unsafe fn read_path(ctx: &mut Ctx, spec: &ReadSpec) -> Option<String> {
+    if let Some(guard) = spec.requires.as_deref() {
+        if uia_element(ctx.rule, guard, ctx.uia, ctx.dialog).is_none() {
+            return None;
+        }
+    }
+    if let Some(reveal) = spec.reveal.as_ref() {
+        if let Some(name) = reveal.click_right.as_deref() {
+            let target = uia_element(ctx.rule, name, ctx.uia, ctx.dialog)?;
+            let kids = crate::uia::children(&target, ctx.uia);
+            let last = kids.last()?;
+            let rect = crate::uia::rect_of(last)?;
+            crate::uia::click(rect.right + 12, (rect.top + rect.bottom) / 2);
+            std::thread::sleep(std::time::Duration::from_millis(400));
+        }
+    }
+    let element = uia_element(ctx.rule, &spec.read, ctx.uia, ctx.dialog)?;
+    let value = crate::uia::value_of(&element);
+    if let Some(key) = spec.close_key.as_deref() {
+        let vk = if key == "esc" { 0x1B } else { 0x0D };
+        crate::uia::key(vk);
+        std::thread::sleep(std::time::Duration::from_millis(150));
+    }
+    value
 }
 
 /// 规则里的 UIA 目标元素：按类名在对话框子树里找。
