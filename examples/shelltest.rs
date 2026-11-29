@@ -1,10 +1,12 @@
 // 诊断：Win11 26100 上 IShellWindows::Item 返回的对象暴露哪些类型化接口
-use windows::core::{GUID, Interface};
+use windows::core::{Interface, GUID};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, IPersist, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
 };
 use windows::Win32::System::Variant::{VARIANT, VT_I4};
-use windows::Win32::UI::Shell::{IShellBrowser, IShellWindows, IWebBrowser, IWebBrowser2, IWebBrowserApp};
+use windows::Win32::UI::Shell::{
+    IShellBrowser, IShellWindows, IWebBrowser, IWebBrowser2, IWebBrowserApp,
+};
 
 const CLSID_SHELL_WINDOWS: GUID = GUID::from_values(
     0x9BA05972,
@@ -17,7 +19,8 @@ fn main() {
     unsafe {
         let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         println!("CoInitializeEx = {:#x}", hr.0 as u32);
-        let Ok(sw) = CoCreateInstance::<_, IShellWindows>(&CLSID_SHELL_WINDOWS, None, CLSCTX_ALL) else {
+        let Ok(sw) = CoCreateInstance::<_, IShellWindows>(&CLSID_SHELL_WINDOWS, None, CLSCTX_ALL)
+        else {
             println!("IShellWindows 创建失败");
             return;
         };
@@ -33,12 +36,14 @@ fn main() {
                 println!("item {i}: Item ERR");
                 continue;
             };
-            macro_rules! probe { ($t:ty, $name:expr) => {{
-                match disp.cast::<$t>() {
-                    Ok(_) => println!("  item {i}: QI {} OK", $name),
-                    Err(_) => println!("  item {i}: QI {} no", $name),
-                }
-            }}}
+            macro_rules! probe {
+                ($t:ty, $name:expr) => {{
+                    match disp.cast::<$t>() {
+                        Ok(_) => println!("  item {i}: QI {} OK", $name),
+                        Err(_) => println!("  item {i}: QI {} no", $name),
+                    }
+                }};
+            }
             probe!(IWebBrowser, "IWebBrowser");
             probe!(IWebBrowserApp, "IWebBrowserApp");
             probe!(IWebBrowser2, "IWebBrowser2");
@@ -51,7 +56,13 @@ fn main() {
                 let mut ctx = 0u32;
                 let mut help = windows::core::BSTR::new();
                 if ti
-                    .GetDocumentation(-1, Some(&mut name), Some(&mut doc), &mut ctx as *mut u32, Some(&mut help))
+                    .GetDocumentation(
+                        -1,
+                        Some(&mut name),
+                        Some(&mut doc),
+                        &mut ctx as *mut u32,
+                        Some(&mut help),
+                    )
                     .is_ok()
                 {
                     println!("  item {i}: TypeInfo name={}", name.to_string());

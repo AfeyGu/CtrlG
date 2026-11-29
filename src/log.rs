@@ -19,7 +19,10 @@ fn append_to_file(line: &str) -> std::io::Result<()> {
     let base = std::env::var("LOCALAPPDATA").map_err(|e| std::io::Error::other(e))?;
     let dir = PathBuf::from(base).join("CtrlG");
     std::fs::create_dir_all(&dir)?;
-    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("ctrlg.log"))?;
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("ctrlg.log"))?;
     f.write_all(line.as_bytes())?;
     f.write_all(b"\n")?;
     Ok(())

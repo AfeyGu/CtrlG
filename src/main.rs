@@ -6,15 +6,15 @@
 #![windows_subsystem = "windows"]
 
 mod dialog;
-mod rules;
-mod wps;
 mod icon;
 mod log;
 mod opus;
 mod popup;
+mod rules;
 mod sources;
 mod total_commander;
 mod uia;
+mod wps;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicPtr, Ordering};

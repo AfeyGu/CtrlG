@@ -2,7 +2,9 @@
 
 use windows::core::{w, Interface, GUID, PCWSTR, PWSTR};
 use windows::Win32::Foundation::HWND;
-use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
+};
 use windows::Win32::System::Variant::{VARIANT, VT_I4};
 use windows::Win32::UI::Shell::{IShellWindows, IWebBrowserApp, PathCreateFromUrlW};
 use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetWindowTextW};
@@ -64,7 +66,9 @@ fn main() {
                 inner.Anonymous.lVal = i;
             }
             let Ok(disp) = sw.Item(&v) else { continue };
-            let Ok(bw) = disp.cast::<IWebBrowserApp>() else { continue };
+            let Ok(bw) = disp.cast::<IWebBrowserApp>() else {
+                continue;
+            };
             let hwnd = HWND(bw.HWND().map(|h| h.0 as isize).unwrap_or(0) as *mut _);
             let url = bw.LocationURL().map(|u| u.to_string()).unwrap_or_default();
             println!(

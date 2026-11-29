@@ -30,9 +30,7 @@ pub fn find_by_class(
     unsafe {
         let root: IUIAutomationElement = uia.ElementFromHandle(HWND(hwnd as *mut _)).ok()?;
         let all: Vec<IUIAutomationElement> = {
-            let cond = uia
-                .CreateTrueCondition()
-                .ok()?;
+            let cond = uia.CreateTrueCondition().ok()?;
             let found = root.FindAll(TreeScope_Descendants, &cond).ok()?;
             (0..found.Length().unwrap_or(0))
                 .filter_map(|i| found.GetElement(i).ok())
@@ -47,7 +45,9 @@ pub fn find_by_class(
 /// 读控件的 `ValuePattern.Value`。
 pub fn value_of(el: &IUIAutomationElement) -> Option<String> {
     unsafe {
-        let pattern = el.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId).ok()?;
+        let pattern = el
+            .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+            .ok()?;
         Some(pattern.CurrentValue().ok()?.to_string())
     }
 }
@@ -55,7 +55,8 @@ pub fn value_of(el: &IUIAutomationElement) -> Option<String> {
 /// 用 `ValuePattern.SetValue` 写值（Qt 自绘输入框走这条）。
 pub fn set_value(el: &IUIAutomationElement, text: &str) -> bool {
     unsafe {
-        let Ok(pattern) = el.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) else {
+        let Ok(pattern) = el.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+        else {
             return false;
         };
         let value = windows::core::BSTR::from(text);
@@ -71,8 +72,11 @@ pub fn rect_of(el: &IUIAutomationElement) -> Option<windows::Win32::Foundation::
 /// 子元素列表（面包屑的分段就是它的子元素）。
 pub fn children(el: &IUIAutomationElement, uia: &IUIAutomation) -> Vec<IUIAutomationElement> {
     unsafe {
-        let Ok(cond) = uia.CreateTrueCondition() else { return Vec::new() };
-        let Ok(found) = el.FindAll(windows::Win32::UI::Accessibility::TreeScope_Children, &cond) else {
+        let Ok(cond) = uia.CreateTrueCondition() else {
+            return Vec::new();
+        };
+        let Ok(found) = el.FindAll(windows::Win32::UI::Accessibility::TreeScope_Children, &cond)
+        else {
             return Vec::new();
         };
         (0..found.Length().unwrap_or(0))
@@ -83,7 +87,9 @@ pub fn children(el: &IUIAutomationElement, uia: &IUIAutomation) -> Vec<IUIAutoma
 
 /// 在屏幕坐标点一下（通用动作，任何自绘界面都可能用到）。
 pub fn click(x: i32, y: i32) {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{mouse_event, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        mouse_event, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+    };
     unsafe {
         let _ = windows::Win32::UI::WindowsAndMessaging::SetCursorPos(x, y);
         mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);

@@ -176,11 +176,19 @@ fn parse_paths(xml: &str) -> Option<Vec<Directory>> {
         };
         // 激活标签打头，其余按 XML 顺序（左/上栏自上而下，再右/下栏）。
         if let Some(i) = active {
-            dirs.push(Directory { hwnd, path: rows[i].2.clone(), active: true });
+            dirs.push(Directory {
+                hwnd,
+                path: rows[i].2.clone(),
+                active: true,
+            });
         }
         for (i, row) in rows.iter().enumerate() {
             if Some(i) != active {
-                dirs.push(Directory { hwnd, path: row.2.clone(), active: false });
+                dirs.push(Directory {
+                    hwnd,
+                    path: row.2.clone(),
+                    active: false,
+                });
             }
         }
     }
@@ -217,7 +225,11 @@ mod tests {
                 r"D:\Single background",
             ]
         );
-        let active: Vec<_> = dirs.iter().filter(|dir| dir.active).map(|dir| dir.hwnd).collect();
+        let active: Vec<_> = dirs
+            .iter()
+            .filter(|dir| dir.active)
+            .map(|dir| dir.hwnd)
+            .collect();
         assert_eq!(active, vec![0x98, 0x42]);
     }
 
@@ -232,7 +244,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(dirs.len(), 2);
-        assert!(dirs.iter().all(|dir| !dir.active), "源栏不唯一时不得猜激活标签");
+        assert!(
+            dirs.iter().all(|dir| !dir.active),
+            "源栏不唯一时不得猜激活标签"
+        );
     }
 
     /// 虚拟位置（文件集合 / FTP / 压缩包）会被解析出来，但进不了可用目录。
@@ -246,7 +261,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(dirs.len(), 2);
-        let usable: Vec<_> = dirs.iter().filter(|dir| is_usable_directory(&dir.path)).collect();
+        let usable: Vec<_> = dirs
+            .iter()
+            .filter(|dir| is_usable_directory(&dir.path))
+            .collect();
         assert_eq!(usable.len(), 1);
         assert_eq!(usable[0].path, r"C:\Windows");
     }

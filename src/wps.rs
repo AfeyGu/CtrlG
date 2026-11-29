@@ -109,7 +109,9 @@ pub(crate) fn switch_to_local(uia: &IUIAutomation, dialog: HWND) -> bool {
     let items = uia::children(&list, uia);
     let mut tried = 0;
     for (index, item) in items.iter().enumerate() {
-        let Some(rect) = uia::rect_of(item) else { continue };
+        let Some(rect) = uia::rect_of(item) else {
+            continue;
+        };
         // 分组标签很矮，可点条目约 36px；前两项是「我的云文档/共享文件夹」，跳过
         if rect.bottom - rect.top < 30 || index <= 2 {
             continue;
@@ -118,7 +120,10 @@ pub(crate) fn switch_to_local(uia: &IUIAutomation, dialog: HWND) -> bool {
         tried += 1;
         std::thread::sleep(std::time::Duration::from_millis(700));
         if uia::find_by_class(uia, dialog.0 as isize, BREADCRUMB_CLASS).is_some() {
-            crate::log::log("WPS", &format!("已切到本地模式（第 {index} 项，第 {tried} 次尝试）"));
+            crate::log::log(
+                "WPS",
+                &format!("已切到本地模式（第 {index} 项，第 {tried} 次尝试）"),
+            );
             return true;
         }
     }

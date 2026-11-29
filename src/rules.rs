@@ -249,7 +249,9 @@ pub fn user_rules_dir() -> Option<std::path::PathBuf> {
 /// 首次运行把内置规则写成文件，供用户参考/修改；已存在的文件不覆盖。
 pub fn seed_user_rules() {
     // 优先释放到 exe 同目录（便携）；不可写（如安装在 Program Files）则退回 LOCALAPPDATA
-    let Some(dir) = rule_dirs().into_iter().find(|dir| std::fs::create_dir_all(dir).is_ok())
+    let Some(dir) = rule_dirs()
+        .into_iter()
+        .find(|dir| std::fs::create_dir_all(dir).is_ok())
     else {
         return;
     };
@@ -266,13 +268,19 @@ pub fn seed_user_rules() {
         }
     }
     if written > 0 {
-        crate::log::log("规则", &format!("已释放 {written} 份内置规则到 {}", dir.display()));
+        crate::log::log(
+            "规则",
+            &format!("已释放 {written} 份内置规则到 {}", dir.display()),
+        );
     }
     let builtin = builtin_rules().len();
     let user = user_rules().len();
     crate::log::log(
         "规则",
-        &format!("生效规则 {builtin}+{user} 条（内置+用户，同 id 用户覆盖）；目录 {}", dir.display()),
+        &format!(
+            "生效规则 {builtin}+{user} 条（内置+用户，同 id 用户覆盖）；目录 {}",
+            dir.display()
+        ),
     );
 }
 
@@ -290,14 +298,24 @@ pub fn user_rules() -> Vec<Rule> {
 
 /// 文件缓存：路径 → (修改时间, 大小, 解析结果)。识别走 40ms 热路径，
 /// 文件没变就不能反复读盘与解析。
-fn cache() -> &'static std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, (std::time::SystemTime, u64, Option<Rule>)>> {
-    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, (std::time::SystemTime, u64, Option<Rule>)>>> =
-        std::sync::OnceLock::new();
+fn cache() -> &'static std::sync::Mutex<
+    std::collections::HashMap<std::path::PathBuf, (std::time::SystemTime, u64, Option<Rule>)>,
+> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<
+            std::collections::HashMap<
+                std::path::PathBuf,
+                (std::time::SystemTime, u64, Option<Rule>),
+            >,
+        >,
+    > = std::sync::OnceLock::new();
     CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
 fn read_rules_in(dir: &std::path::Path) -> Vec<Rule> {
-    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
     let mut seen: Vec<std::path::PathBuf> = Vec::new();
     for entry in entries.flatten() {
@@ -309,7 +327,9 @@ fn read_rules_in(dir: &std::path::Path) -> Vec<Rule> {
         if !meta.is_file() {
             continue;
         }
-        let Ok(modified) = meta.modified() else { continue };
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
         let size = meta.len();
         seen.push(path.clone());
         let mut guard = match cache().lock() {
@@ -402,16 +422,32 @@ pub fn matches_with_title(rule: &Rule, class: &str, ctrls: &[Ctrl], title: &str)
             return false;
         }
     }
-    rule.matcher.requires.iter().all(|atom| !find_all(ctrls, atom).is_empty())
+    rule.matcher
+        .requires
+        .iter()
+        .all(|atom| !find_all(ctrls, atom).is_empty())
 }
 
 /// 在候选规则里取「条件最多」的一条；并列视为歧义，不接管（docs/adapters.md §1）。
 pub fn most_specific(rules: Vec<Rule>, class: &str, ctrls: &[Ctrl]) -> Option<Rule> {
-    let mut hits: Vec<Rule> = rules.into_iter().filter(|rule| matches(rule, class, ctrls)).collect();
+    let mut hits: Vec<Rule> = rules
+        .into_iter()
+        .filter(|rule| matches(rule, class, ctrls))
+        .collect();
     let max = hits.iter().map(|rule| rule.matcher.requires.len()).max()?;
     hits.retain(|rule| rule.matcher.requires.len() == max);
     if hits.len() > 1 {
-        crate::log::log("规则", &format!("{} 条同等具体的规则命中，不接管：{}", hits.len(), hits.iter().map(|r| r.id.as_str()).collect::<Vec<_>>().join("/")));
+        crate::log::log(
+            "规则",
+            &format!(
+                "{} 条同等具体的规则命中，不接管：{}",
+                hits.len(),
+                hits.iter()
+                    .map(|r| r.id.as_str())
+                    .collect::<Vec<_>>()
+                    .join("/")
+            ),
+        );
         return None;
     }
     hits.pop()
@@ -426,7 +462,12 @@ pub unsafe fn matched(dialog: HWND) -> Option<Rule> {
 }
 
 /// 与 `most_specific` 相同，但把窗口标题一并参与匹配。
-pub fn most_specific_titled(rules: Vec<Rule>, class: &str, ctrls: &[Ctrl], title: &str) -> Option<Rule> {
+pub fn most_specific_titled(
+    rules: Vec<Rule>,
+    class: &str,
+    ctrls: &[Ctrl],
+    title: &str,
+) -> Option<Rule> {
     let mut hits: Vec<Rule> = rules
         .into_iter()
         .filter(|rule| matches_with_title(rule, class, ctrls, title))
@@ -434,7 +475,17 @@ pub fn most_specific_titled(rules: Vec<Rule>, class: &str, ctrls: &[Ctrl], title
     let max = hits.iter().map(|rule| rule.matcher.requires.len()).max()?;
     hits.retain(|rule| rule.matcher.requires.len() == max);
     if hits.len() > 1 {
-        crate::log::log("规则", &format!("{} 条同等具体的规则命中，不接管：{}", hits.len(), hits.iter().map(|r| r.id.as_str()).collect::<Vec<_>>().join("/")));
+        crate::log::log(
+            "规则",
+            &format!(
+                "{} 条同等具体的规则命中，不接管：{}",
+                hits.len(),
+                hits.iter()
+                    .map(|r| r.id.as_str())
+                    .collect::<Vec<_>>()
+                    .join("/")
+            ),
+        );
         return None;
     }
     hits.pop()
@@ -498,7 +549,13 @@ mod tests {
     use super::*;
 
     fn ctrl(hwnd: isize, parent: isize, class: &str, id: i32, visible: bool) -> Ctrl {
-        Ctrl { hwnd: HWND(hwnd as *mut _), parent: HWND(parent as *mut _), class: class.into(), id, visible }
+        Ctrl {
+            hwnd: HWND(hwnd as *mut _),
+            parent: HWND(parent as *mut _),
+            class: class.into(),
+            id,
+            visible,
+        }
     }
 
     fn tree() -> Vec<Ctrl> {
@@ -527,17 +584,31 @@ mod tests {
     #[test]
     fn wps_rule_matches_by_class_and_title_only() {
         let rules = builtin_rules();
-        let rule = rules.iter().find(|r| r.id == "wps-save-as").expect("wps rule");
+        let rule = rules
+            .iter()
+            .find(|r| r.id == "wps-save-as")
+            .expect("wps rule");
         assert!(is_uia(rule));
         assert!(matches_with_title(rule, "Qt5QWindowIcon", &[], "另存为"));
         assert!(matches_with_title(rule, "Qt5QWindowIcon", &[], "打开"));
-        assert!(!matches_with_title(rule, "Qt5QWindowIcon", &[], "WPS Office"));
+        assert!(!matches_with_title(
+            rule,
+            "Qt5QWindowIcon",
+            &[],
+            "WPS Office"
+        ));
         assert!(!matches_with_title(rule, "Notepad", &[], "另存为"));
         assert_eq!(rule.steps.len(), 4);
         assert!(matches!(rule.steps[0], Step::Op(ref op) if op.op == "clickList"));
         let reader = rule.reader.as_ref().expect("reader");
         assert_eq!(reader.read, "breadcrumbEditor");
-        assert_eq!(rule.targets["filenameEdit"].locators()[0].atom.class.as_deref(), Some("kd::KDTextField"));
+        assert_eq!(
+            rule.targets["filenameEdit"].locators()[0]
+                .atom
+                .class
+                .as_deref(),
+            Some("kd::KDTextField")
+        );
     }
 
     #[test]
@@ -559,7 +630,11 @@ mod tests {
     #[test]
     fn locator_resolves_by_id_and_parent_chain() {
         let rules = builtin_rules();
-        let spec = &rules.iter().find(|r| r.id == "modern-open-save").unwrap().targets["filenameEdit"];
+        let spec = &rules
+            .iter()
+            .find(|r| r.id == "modern-open-save")
+            .unwrap()
+            .targets["filenameEdit"];
         let ctrls = tree();
         let hits: Vec<isize> = spec
             .locators()
@@ -573,7 +648,11 @@ mod tests {
     #[test]
     fn address_bar_locator_returns_all_candidates() {
         let rules = builtin_rules();
-        let spec = &rules.iter().find(|r| r.id == "modern-open-save").unwrap().targets["addressBar"];
+        let spec = &rules
+            .iter()
+            .find(|r| r.id == "modern-open-save")
+            .unwrap()
+            .targets["addressBar"];
         let ctrls = tree();
         let hits: Vec<isize> = spec
             .locators()
@@ -763,7 +842,9 @@ unsafe fn win32_exec(ctx: &mut Win32Ctx, op: &Op) -> Result<(), crate::dialog::J
             }
         }
         "restoreFilename" => {
-            let Some(text) = ctx.original.clone() else { return Ok(()) };
+            let Some(text) = ctx.original.clone() else {
+                return Ok(());
+            };
             if !IsWindow(Some(ctx.dialog)).as_bool() {
                 return Ok(());
             }
@@ -789,7 +870,12 @@ unsafe fn win32_exec(ctx: &mut Win32Ctx, op: &Op) -> Result<(), crate::dialog::J
                     .ok_or_else(|| JumpOutcome::SendFail(format!("控件 {name} 未找到")))?
             };
             let msg = op.msg.unwrap_or(0) as u32;
-            let _ = (SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_SETTEXT, TIMEOUT_MS);
+            let _ = (
+                SendMessageTimeoutW,
+                SMTO_ABORTIFHUNG,
+                WM_SETTEXT,
+                TIMEOUT_MS,
+            );
             let mut result = 0usize;
             let ok = windows::Win32::UI::WindowsAndMessaging::SendMessageTimeoutW(
                 hwnd,
@@ -977,7 +1063,9 @@ unsafe fn exec(ctx: &mut Ctx, op: &Op) -> Result<(), crate::dialog::JumpOutcome>
             let items = crate::uia::children(&list, ctx.uia);
             let mut clicked = 0;
             for (index, item) in items.iter().enumerate() {
-                let Some(rect) = crate::uia::rect_of(item) else { continue };
+                let Some(rect) = crate::uia::rect_of(item) else {
+                    continue;
+                };
                 if rect.bottom - rect.top < min_height || index < skip {
                     continue;
                 }
@@ -993,7 +1081,9 @@ unsafe fn exec(ctx: &mut Ctx, op: &Op) -> Result<(), crate::dialog::JumpOutcome>
                     return Ok(());
                 }
             }
-            Err(JumpOutcome::SendFail(format!("点击 {clicked} 项后仍未出现目标控件")))
+            Err(JumpOutcome::SendFail(format!(
+                "点击 {clicked} 项后仍未出现目标控件"
+            )))
         }
         other => {
             crate::log::log("规则", &format!("未知动作 {other}，跳过"));
@@ -1063,13 +1153,19 @@ unsafe fn read_path(ctx: &mut Ctx, spec: &ReadSpec) -> Option<String> {
         };
         let _ = windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow(ctx.dialog);
         for attempt in 0..2 {
-            let Some(target) = uia_element(ctx.rule, name, ctx.uia, ctx.dialog) else { return None };
+            let Some(target) = uia_element(ctx.rule, name, ctx.uia, ctx.dialog) else {
+                return None;
+            };
             let kids = crate::uia::children(&target, ctx.uia);
             let Some(last) = kids.last() else { return None };
-            let Some(rect) = crate::uia::rect_of(last) else { return None };
+            let Some(rect) = crate::uia::rect_of(last) else {
+                return None;
+            };
             let offset = reveal.offset_x.unwrap_or(12);
             crate::uia::click(rect.right + offset, (rect.top + rect.bottom) / 2);
-            std::thread::sleep(std::time::Duration::from_millis(reveal.wait_after.unwrap_or(400)));
+            std::thread::sleep(std::time::Duration::from_millis(
+                reveal.wait_after.unwrap_or(400),
+            ));
             if uia_element(ctx.rule, &spec.read, ctx.uia, ctx.dialog).is_some() {
                 return read_leaf(ctx, spec);
             }
@@ -1089,7 +1185,9 @@ unsafe fn read_leaf(ctx: &mut Ctx, spec: &ReadSpec) -> Option<String> {
     if let Some(key) = spec.close_key.as_deref() {
         let vk = if key == "esc" { 0x1B } else { 0x0D };
         crate::uia::key(vk);
-        std::thread::sleep(std::time::Duration::from_millis(spec.wait_after_close.unwrap_or(150)));
+        std::thread::sleep(std::time::Duration::from_millis(
+            spec.wait_after_close.unwrap_or(150),
+        ));
     }
     value
 }
@@ -1158,7 +1256,10 @@ mod user_rule_tests {
         let ids: Vec<&str> = rules.iter().map(|rule| rule.id.as_str()).collect();
         assert!(ids.contains(&"custom-rule"), "新规则应生效: {ids:?}");
         assert!(ids.contains(&"autocad-classic"), "未被覆盖的内置规则保留");
-        let modern = rules.iter().find(|rule| rule.id == "modern-open-save").unwrap();
+        let modern = rules
+            .iter()
+            .find(|rule| rule.id == "modern-open-save")
+            .unwrap();
         assert_eq!(
             modern.matcher.requires.len(),
             1,
@@ -1175,16 +1276,26 @@ mod user_rule_tests {
         let root = std::env::temp_dir().join(format!("ctrlg-cache-{}", std::process::id()));
         let previous = with_rules_dir(&root);
         let path = root.join("CtrlG").join("rules").join("custom.json");
-        std::fs::write(&path, r##"{"schema":1,"id":"cached-rule","match":{"windowClass":"A","requires":[]}}"##)
-            .expect("write");
+        std::fs::write(
+            &path,
+            r##"{"schema":1,"id":"cached-rule","match":{"windowClass":"A","requires":[]}}"##,
+        )
+        .expect("write");
         let find = |id: &str| user_rules().into_iter().find(|rule| rule.id == id);
 
         assert!(find("cached-rule").is_some());
         std::thread::sleep(std::time::Duration::from_millis(20));
-        std::fs::write(&path, r##"{"schema":1,"id":"cached-rule","match":{"windowClass":"B","requires":[]}}"##)
-            .expect("rewrite");
+        std::fs::write(
+            &path,
+            r##"{"schema":1,"id":"cached-rule","match":{"windowClass":"B","requires":[]}}"##,
+        )
+        .expect("rewrite");
         let rule = find("cached-rule").expect("改内容后仍应存在");
-        assert_eq!(rule.matcher.window_class.as_deref(), Some("B"), "缓存应按 mtime 失效");
+        assert_eq!(
+            rule.matcher.window_class.as_deref(),
+            Some("B"),
+            "缓存应按 mtime 失效"
+        );
         std::fs::remove_file(&path).expect("remove");
         assert!(find("cached-rule").is_none(), "删除后不应再出现");
 

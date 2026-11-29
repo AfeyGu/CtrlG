@@ -3,11 +3,13 @@
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
-use windows::core::{Interface, PCWSTR, PWSTR, GUID};
+use windows::core::{Interface, GUID, PCWSTR, PWSTR};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
 use windows::Win32::System::Variant::{VARIANT, VT_I4};
-use windows::Win32::UI::Shell::{IShellWindows, IWebBrowserApp, PathCreateFromUrlW, PathIsDirectoryW};
+use windows::Win32::UI::Shell::{
+    IShellWindows, IWebBrowserApp, PathCreateFromUrlW, PathIsDirectoryW,
+};
 
 use crate::dialog::{class_of, is_abs_path, norm};
 
@@ -32,7 +34,8 @@ pub fn is_explorer_class(class: &str) -> bool {
 
 pub unsafe fn collect_explorer() -> Vec<Directory> {
     let mut out = Vec::new();
-    let Ok(sw) = CoCreateInstance::<_, IShellWindows>(&CLSID_SHELL_WINDOWS, None, CLSCTX_ALL) else {
+    let Ok(sw) = CoCreateInstance::<_, IShellWindows>(&CLSID_SHELL_WINDOWS, None, CLSCTX_ALL)
+    else {
         crate::log::log("降级", "IShellWindows 创建失败");
         return Vec::new();
     };
@@ -47,7 +50,9 @@ pub unsafe fn collect_explorer() -> Vec<Directory> {
         }
         let Ok(disp) = sw.Item(&v) else { continue };
         // Win11 26100 实测：窗口项 QI 不到 IWebBrowser2，只暴露 IWebBrowser(IWebBrowserApp 的基类)
-        let Ok(bw) = disp.cast::<IWebBrowserApp>() else { continue };
+        let Ok(bw) = disp.cast::<IWebBrowserApp>() else {
+            continue;
+        };
         // 桌面项 HWND=0；非文件窗口类不符
         let hv = match bw.HWND() {
             Ok(h) => h.0 as isize,
@@ -65,9 +70,15 @@ pub unsafe fn collect_explorer() -> Vec<Directory> {
         if urls.is_empty() {
             continue;
         }
-        let Some(path) = url_to_path(&urls) else { continue };
+        let Some(path) = url_to_path(&urls) else {
+            continue;
+        };
         if is_usable_directory(&path) {
-            out.push(Directory { hwnd: hv, path, active: true });
+            out.push(Directory {
+                hwnd: hv,
+                path,
+                active: true,
+            });
         }
     }
     out
@@ -88,16 +99,27 @@ pub fn sort_and_dedup(
     mru: &HashMap<isize, u64>,
     latest: Option<isize>,
 ) -> (Vec<String>, Option<String>) {
-    let automatic = latest.filter(|hwnd| mru.contains_key(hwnd)).and_then(|hwnd| {
-        directories
-            .iter()
-            .find(|dir| dir.hwnd == hwnd && dir.active)
-            .map(|dir| dir.path.clone())
-    });
+    let automatic = latest
+        .filter(|hwnd| mru.contains_key(hwnd))
+        .and_then(|hwnd| {
+            directories
+                .iter()
+                .find(|dir| dir.hwnd == hwnd && dir.active)
+                .map(|dir| dir.path.clone())
+        });
     // 稳定排序：同序号的目录保持枚举顺序（Opus 侧即「激活标签打头、其余按 XML顺序」）。
-    directories.sort_by_key(|dir| (Reverse(mru.get(&dir.hwnd).copied().unwrap_or(0)), !dir.active));
+    directories.sort_by_key(|dir| {
+        (
+            Reverse(mru.get(&dir.hwnd).copied().unwrap_or(0)),
+            !dir.active,
+        )
+    });
     let mut seen = HashSet::new();
-    let list = directories.into_iter().map(|dir| dir.path).filter(|path| seen.insert(norm(path))).collect();
+    let list = directories
+        .into_iter()
+        .map(|dir| dir.path)
+        .filter(|path| seen.insert(norm(path)))
+        .collect();
     (list, automatic)
 }
 
@@ -113,7 +135,8 @@ fn url_to_path(url: &str) -> Option<String> {
             &mut len,
             0,
         );
-        hr.is_ok().then(|| String::from_utf16_lossy(&buf[..len as usize]))
+        hr.is_ok()
+            .then(|| String::from_utf16_lossy(&buf[..len as usize]))
     }
 }
 
@@ -133,7 +156,10 @@ mod tests {
             let sw = CoCreateInstance::<_, IShellWindows>(&CLSID_SHELL_WINDOWS, None, CLSCTX_ALL);
             let ok = sw.is_ok();
             CoUninitialize();
-            assert!(ok, "IShellWindows 创建失败——检查 CLSID_SHELL_WINDOWS 是否仍为 exdisp.h 实值");
+            assert!(
+                ok,
+                "IShellWindows 创建失败——检查 CLSID_SHELL_WINDOWS 是否仍为 exdisp.h 实值"
+            );
         }
     }
 
@@ -168,12 +194,19 @@ mod tests {
                 println!("skip: 当前无 Shell 窗口项（无 explorer 窗口打开）");
                 return;
             }
-            assert!(cast_ok, "Shell 窗口项 QI IWebBrowserApp 全部失败（26100 须用基类接口）");
+            assert!(
+                cast_ok,
+                "Shell 窗口项 QI IWebBrowserApp 全部失败（26100 须用基类接口）"
+            );
         }
     }
 
     fn dir(hwnd: isize, path: &str, active: bool) -> Directory {
-        Directory { hwnd, path: path.to_string(), active }
+        Directory {
+            hwnd,
+            path: path.to_string(),
+            active,
+        }
     }
 
     /// 列表顺序：窗口按最近获焦倒序，同窗口内激活标签（最近点过的那个）打头。
@@ -189,7 +222,12 @@ mod tests {
         let (list, automatic) = sort_and_dedup(dirs, &mru, Some(0x20));
         assert_eq!(
             list,
-            vec![r"C:\new-active", r"C:\new-background", r"C:\old-active", r"C:\old-background"]
+            vec![
+                r"C:\new-active",
+                r"C:\new-background",
+                r"C:\old-active",
+                r"C:\old-background"
+            ]
         );
         assert_eq!(automatic.as_deref(), Some(r"C:\new-active"));
     }

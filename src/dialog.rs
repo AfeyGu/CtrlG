@@ -15,15 +15,15 @@ use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows::Win32::UI::Shell::{
-    PathIsDirectoryW, SHGetFileInfoW, SHGetKnownFolderPath, SHFILEINFOW, SHGFI_DISPLAYNAME,
     FOLDERID_Contacts, FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads,
     FOLDERID_Favorites, FOLDERID_Links, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Profile,
     FOLDERID_RoamingAppData, FOLDERID_SavedGames, FOLDERID_SavedPictures, FOLDERID_Videos,
+    PathIsDirectoryW, SHGetFileInfoW, SHGetKnownFolderPath, SHFILEINFOW, SHGFI_DISPLAYNAME,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, GetClassNameW, GetDlgCtrlID, GetDlgItem, GetParent, IsWindow, IsWindowVisible,
-    SendMessageTimeoutW, SetForegroundWindow, SMTO_ABORTIFHUNG, SMTO_BLOCK, WM_GETTEXT,
-    WM_GETTEXTLENGTH, WM_SETTEXT,
+    EnumChildWindows, GetClassNameW, GetDlgCtrlID, GetDlgItem, GetParent, IsWindow,
+    IsWindowVisible, SendMessageTimeoutW, SetForegroundWindow, SMTO_ABORTIFHUNG, SMTO_BLOCK,
+    WM_GETTEXT, WM_GETTEXTLENGTH, WM_SETTEXT,
 };
 
 use crate::{pump, uia};
@@ -129,7 +129,8 @@ fn from_rules(hwnd: HWND, cs: &[CtrlInfo]) -> Option<DlgControls> {
         })
         .collect();
     let class = class_of(hwnd);
-    if let Some(rule) = crate::rules::most_specific(crate::rules::effective_rules(), &class, &ctrls) {
+    if let Some(rule) = crate::rules::most_specific(crate::rules::effective_rules(), &class, &ctrls)
+    {
         let pick = |name: &str| -> Vec<HWND> {
             rule.targets
                 .get(name)
@@ -142,10 +143,13 @@ fn from_rules(hwnd: HWND, cs: &[CtrlInfo]) -> Option<DlgControls> {
                 .unwrap_or_default()
         };
         let filename = pick("filenameEdit");
-        let Some(&edit) = filename.first() else { return None };
-        let ok = pick("submit").first().copied().unwrap_or_else(|| unsafe {
-            GetDlgItem(Some(hwnd), IDOK).unwrap_or_default()
-        });
+        let Some(&edit) = filename.first() else {
+            return None;
+        };
+        let ok = pick("submit")
+            .first()
+            .copied()
+            .unwrap_or_else(|| unsafe { GetDlgItem(Some(hwnd), IDOK).unwrap_or_default() });
         let parent = unsafe { GetParent(edit).unwrap_or_default() };
         let combo = (class_of(parent) == "ComboBox").then_some(parent);
         let toolbars = pick("addressBar");
@@ -154,13 +158,23 @@ fn from_rules(hwnd: HWND, cs: &[CtrlInfo]) -> Option<DlgControls> {
             .find(|c| c.visible && c.class == "SHELLDLL_DefView")
             .map(|c| c.hwnd)
             .unwrap_or_default();
-        crate::log::log("规则", &format!("{} 接管 hwnd={:#x}", rule.id, hwnd.0 as isize));
+        crate::log::log(
+            "规则",
+            &format!("{} 接管 hwnd={:#x}", rule.id, hwnd.0 as isize),
+        );
         let breadcrumb = pick("breadcrumb").first().copied();
-        return Some(DlgControls { wps: false, defview, ok, edit, combo, toolbars, breadcrumb });
+        return Some(DlgControls {
+            wps: false,
+            defview,
+            ok,
+            edit,
+            combo,
+            toolbars,
+            breadcrumb,
+        });
     }
     None
 }
-
 
 /// 文件对话框识别（Pane FolderJumpPolicy.h 三条文件名框规则的逐句移植，歧义不接管）。
 pub fn resolve(hwnd: HWND) -> ResolveOutcome {
@@ -181,7 +195,9 @@ pub fn resolve(hwnd: HWND) -> ResolveOutcome {
         }
         let cs = children_of(hwnd);
         let shell = cs.iter().any(|c| c.vis && c.cls == "SHELLDLL_DefView");
-        let accept = cs.iter().any(|c| c.vis && c.cls == "Button" && c.id == IDOK);
+        let accept = cs
+            .iter()
+            .any(|c| c.vis && c.cls == "Button" && c.id == IDOK);
         if !shell || !accept {
             return ResolveOutcome::NotDialog;
         }
@@ -237,7 +253,11 @@ pub fn resolve(hwnd: HWND) -> ResolveOutcome {
             return ResolveOutcome::DialogNoFilename;
         };
         let parent = GetParent(edit).unwrap_or_default();
-        let combo = if class_of(parent) == "ComboBox" { Some(parent) } else { None };
+        let combo = if class_of(parent) == "ComboBox" {
+            Some(parent)
+        } else {
+            None
+        };
         let toolbars = cs
             .iter()
             .filter(|c| c.vis && c.cls == "ToolbarWindow32" && c.id == 1001)
@@ -249,7 +269,15 @@ pub fn resolve(hwnd: HWND) -> ResolveOutcome {
             .map(|c| c.hwnd)
             .unwrap_or_default();
         let ok = GetDlgItem(Some(hwnd), IDOK).unwrap_or_default();
-        ResolveOutcome::FileDialog(DlgControls { wps: false, defview, ok, edit, combo, toolbars, breadcrumb: None })
+        ResolveOutcome::FileDialog(DlgControls {
+            wps: false,
+            defview,
+            ok,
+            edit,
+            combo,
+            toolbars,
+            breadcrumb: None,
+        })
     }
 }
 
@@ -264,7 +292,6 @@ pub enum JumpOutcome {
     /// 跳转过程中对话框关闭
     DialogGone,
 }
-
 
 /// 解析失败/窗口失效时用旧的
 pub(crate) fn fresh_controls(dialog: HWND) -> Option<DlgControls> {
@@ -301,7 +328,10 @@ pub unsafe fn jump(
     // 规则引擎接管：内置规则定义了步骤时按规则执行（docs/adapters.md）
     if let Some(rule) = crate::rules::matched(dialog) {
         if let Some(out) = crate::rules::run(uia, dialog, c, &rule, target) {
-            crate::log::log("规则", &format!("{} 执行跳转 hwnd={:#x}", rule.id, dialog.0 as isize));
+            crate::log::log(
+                "规则",
+                &format!("{} 执行跳转 hwnd={:#x}", rule.id, dialog.0 as isize),
+            );
             return out;
         }
     }
@@ -309,7 +339,10 @@ pub unsafe fn jump(
         // 有规则就走规则（WPS 的步骤写在 wps-save-as.json 里），没有则退回内置实现
         if let Some(rule) = crate::rules::matched(dialog) {
             if let Some(out) = crate::rules::run(uia, dialog, c, &rule, target) {
-                crate::log::log("规则", &format!("{} 执行跳转 hwnd={:#x}", rule.id, dialog.0 as isize));
+                crate::log::log(
+                    "规则",
+                    &format!("{} 执行跳转 hwnd={:#x}", rule.id, dialog.0 as isize),
+                );
                 return out;
             }
         }
@@ -335,7 +368,11 @@ pub unsafe fn jump(
         }
     }
     // 触发导航：WM_COMMAND(IDOK, BN_CLICKED)，lParam=真实按钮句柄
-    let ok = if c.ok.0 as isize == 0 { GetDlgItem(Some(dialog), IDOK).unwrap_or_default() } else { c.ok };
+    let ok = if c.ok.0 as isize == 0 {
+        GetDlgItem(Some(dialog), IDOK).unwrap_or_default()
+    } else {
+        c.ok
+    };
     let wp = WPARAM((IDOK as usize) & 0xFFFF);
     if send(dialog, WM_COMMAND, wp, LPARAM(ok.0 as isize)).is_none() {
         return JumpOutcome::SendFail("IDOK 发送失败".into());
@@ -372,7 +409,11 @@ pub unsafe fn jump(
         windows::Win32::System::Threading::Sleep(30);
     }
     if !navigated {
-        return if IsWindow(Some(dialog)).as_bool() { JumpOutcome::NotConsumed } else { JumpOutcome::DialogGone };
+        return if IsWindow(Some(dialog)).as_bool() {
+            JumpOutcome::NotConsumed
+        } else {
+            JumpOutcome::DialogGone
+        };
     }
     // 阶段二：等对话框自身的回填落定（文本脱离写入值；另存为会回填 SetFileName 预填值），
     // 再恢复原文件名，避免被回填覆盖。原句柄优先，失效则用重解析的新 Edit。超时也照常恢复。
@@ -427,7 +468,15 @@ pub unsafe fn jump(
 
 pub unsafe fn send(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<usize> {
     let mut r: usize = 0;
-    let ok = SendMessageTimeoutW(h, msg, w, l, SMTO_ABORTIFHUNG | SMTO_BLOCK, 1500, Some(&mut r));
+    let ok = SendMessageTimeoutW(
+        h,
+        msg,
+        w,
+        l,
+        SMTO_ABORTIFHUNG | SMTO_BLOCK,
+        1500,
+        Some(&mut r),
+    );
     if ok.0 != 0 {
         Some(r)
     } else {
@@ -441,7 +490,12 @@ pub unsafe fn get_text(h: HWND) -> Option<String> {
         return None;
     }
     let mut buf = vec![0u16; len + 1];
-    let r = send(h, WM_GETTEXT, WPARAM(len + 1), LPARAM(buf.as_mut_ptr() as isize))?;
+    let r = send(
+        h,
+        WM_GETTEXT,
+        WPARAM(len + 1),
+        LPARAM(buf.as_mut_ptr() as isize),
+    )?;
     let used = r.min(len);
     Some(String::from_utf16_lossy(&buf[..used]))
 }
@@ -476,7 +530,9 @@ fn known_folder_map() -> &'static HashMap<String, String> {
             FOLDERID_Profile,
             FOLDERID_RoamingAppData,
         ] {
-            let Ok(pw) = SHGetKnownFolderPath(&id, Default::default(), None) else { continue };
+            let Ok(pw) = SHGetKnownFolderPath(&id, Default::default(), None) else {
+                continue;
+            };
             let path = pw.to_string().unwrap_or_default();
             CoTaskMemFree(Some(pw.0 as *const core::ffi::c_void));
             if path.is_empty() {
@@ -495,7 +551,11 @@ fn known_folder_map() -> &'static HashMap<String, String> {
             if r == 0 {
                 continue;
             }
-            let len = fi.szDisplayName.iter().position(|&c| c == 0).unwrap_or(fi.szDisplayName.len());
+            let len = fi
+                .szDisplayName
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(fi.szDisplayName.len());
             let display = String::from_utf16_lossy(&fi.szDisplayName[..len]);
             if !display.is_empty() {
                 m.insert(display.to_lowercase(), path);
@@ -581,7 +641,12 @@ pub unsafe fn read_breadcrumb(combo: HWND) -> Option<String> {
     for i in 0..count {
         let len = send(combo, CB_GETLBTEXTLEN, WPARAM(i as usize), LPARAM(0))? as usize;
         let mut buf = vec![0u16; len + 1];
-        send(combo, CB_GETLBTEXT, WPARAM(i as usize), LPARAM(buf.as_mut_ptr() as isize))?;
+        send(
+            combo,
+            CB_GETLBTEXT,
+            WPARAM(i as usize),
+            LPARAM(buf.as_mut_ptr() as isize),
+        )?;
         segments.push(String::from_utf16_lossy(&buf[..len]));
     }
     let mut current: Option<std::path::PathBuf> = None;
@@ -614,7 +679,10 @@ fn drive_letter(segment: &str) -> Option<char> {
             continue;
         }
         let letter = *bytes.get(i + 1)?;
-        if bytes.get(i + 2) == Some(&':') && bytes.get(i + 3) == Some(&')') && letter.is_ascii_alphabetic() {
+        if bytes.get(i + 2) == Some(&':')
+            && bytes.get(i + 3) == Some(&')')
+            && letter.is_ascii_alphabetic()
+        {
             return Some(letter.to_ascii_uppercase());
         }
     }
@@ -634,7 +702,12 @@ fn child_by_display_name(parent: &std::path::Path, want: &str) -> Option<std::pa
     }
     for entry in std::fs::read_dir(parent).ok()?.flatten() {
         let path = entry.path();
-        if path.is_dir() && path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case(want)) {
+        if path.is_dir()
+            && path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case(want))
+        {
             return Some(path);
         }
     }
@@ -652,7 +725,9 @@ fn display_name(path: &std::path::Path) -> Option<String> {
             std::mem::size_of::<SHFILEINFOW>() as u32,
             SHGFI_DISPLAYNAME,
         );
-        (ok != 0).then(|| String::from_utf16_lossy(info.szDisplayName.split(|&c| c == 0).next().unwrap_or(&[])))
+        (ok != 0).then(|| {
+            String::from_utf16_lossy(info.szDisplayName.split(|&c| c == 0).next().unwrap_or(&[]))
+        })
     }
 }
 
@@ -666,9 +741,18 @@ mod tests {
 
     #[test]
     fn parse_absolute_with_prefix() {
-        assert_eq!(parse_address("地址: C:\\Users\\Afey").as_deref(), Some("C:\\Users\\Afey"));
-        assert_eq!(parse_address("Address: D:\\a\\b").as_deref(), Some("D:\\a\\b"));
-        assert_eq!(parse_address("C:\\直接路径").as_deref(), Some("C:\\直接路径"));
+        assert_eq!(
+            parse_address("地址: C:\\Users\\Afey").as_deref(),
+            Some("C:\\Users\\Afey")
+        );
+        assert_eq!(
+            parse_address("Address: D:\\a\\b").as_deref(),
+            Some("D:\\a\\b")
+        );
+        assert_eq!(
+            parse_address("C:\\直接路径").as_deref(),
+            Some("C:\\直接路径")
+        );
         assert_eq!(parse_address("地址: 不存在的位置名"), None);
     }
 
