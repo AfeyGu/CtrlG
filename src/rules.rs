@@ -288,23 +288,67 @@ pub fn user_rules() -> Vec<Rule> {
     out
 }
 
+/// 文件缓存：路径 → (修改时间, 大小, 解析结果)。识别走 40ms 热路径，
+/// 文件没变就不能反复读盘与解析。
+fn cache() -> &'static std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, (std::time::SystemTime, u64, Option<Rule>)>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, (std::time::SystemTime, u64, Option<Rule>)>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
 fn read_rules_in(dir: &std::path::Path) -> Vec<Rule> {
     let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
     let mut out = Vec::new();
+    let mut seen: Vec<std::path::PathBuf> = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
         if path.extension().and_then(|e| e.to_str()) != Some("json") {
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(&path) else { continue };
-        match serde_json::from_str::<Rule>(&text) {
-            Ok(rule) => out.push(rule),
-            Err(err) => crate::log::log(
-                "规则",
-                &format!("用户规则解析失败 {}：{err}", path.display()),
-            ),
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_file() {
+            continue;
         }
+        let Ok(modified) = meta.modified() else { continue };
+        let size = meta.len();
+        seen.push(path.clone());
+        let mut guard = match cache().lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let cached = guard.get(&path).cloned();
+        if let Some((cached_time, cached_size, rule)) = cached {
+            if cached_time == modified && cached_size == size {
+                if let Some(rule) = rule {
+                    out.push(rule);
+                }
+                continue;
+            }
+        }
+        let parsed = match std::fs::read_to_string(&path) {
+            Ok(text) => match serde_json::from_str::<Rule>(&text) {
+                Ok(rule) => Some(rule),
+                Err(err) => {
+                    crate::log::log(
+                        "规则",
+                        &format!("用户规则解析失败 {}：{err}", path.display()),
+                    );
+                    None
+                }
+            },
+            Err(_) => None,
+        };
+        if let Some(rule) = parsed.clone() {
+            out.push(rule);
+        }
+        guard.insert(path, (modified, size, parsed));
     }
+    // 目录里已删除的文件不再占缓存
+    let mut guard = match cache().lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    guard.retain(|path, _| path.parent() != Some(dir) || seen.contains(path));
     out
 }
 
@@ -1065,4 +1109,86 @@ fn uia_element(
     }
     let class = loc.atom.class.clone()?;
     crate::uia::find_by_class(uia, dialog.0 as isize, &class)
+}
+
+#[cfg(test)]
+mod user_rule_tests {
+    use super::*;
+
+    /// 两个用例都改全局环境变量 LOCALAPPDATA，必须串行。
+    fn serialize() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn with_rules_dir(root: &std::path::Path) -> Option<String> {
+        let dir = root.join("CtrlG").join("rules");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let previous = std::env::var("LOCALAPPDATA").ok();
+        std::env::set_var("LOCALAPPDATA", root);
+        Some(previous.unwrap_or_default()).filter(|value| !value.is_empty())
+    }
+
+    fn restore(previous: Option<String>) {
+        match previous {
+            Some(value) => std::env::set_var("LOCALAPPDATA", value),
+            None => std::env::remove_var("LOCALAPPDATA"),
+        }
+    }
+
+    #[test]
+    fn user_rules_override_builtin_by_id_and_add_new_ones() {
+        let _guard = serialize();
+        let root = std::env::temp_dir().join(format!("ctrlg-rules-{}", std::process::id()));
+        let previous = with_rules_dir(&root);
+        let dir = root.join("CtrlG").join("rules");
+        std::fs::write(
+            dir.join("modern-open-save.json"),
+            r##"{"schema":1,"id":"modern-open-save","match":{"windowClass":"#32770","requires":[{"class":"X"}]}}"##,
+        )
+        .expect("write");
+        std::fs::write(
+            dir.join("custom.json"),
+            r##"{"schema":1,"id":"custom-rule","match":{"windowClass":"Foo","requires":[{"class":"Y"}]}}"##,
+        )
+        .expect("write");
+        std::fs::write(dir.join("broken.json"), "{ not json").expect("write");
+
+        let rules = effective_rules();
+        let ids: Vec<&str> = rules.iter().map(|rule| rule.id.as_str()).collect();
+        assert!(ids.contains(&"custom-rule"), "新规则应生效: {ids:?}");
+        assert!(ids.contains(&"autocad-classic"), "未被覆盖的内置规则保留");
+        let modern = rules.iter().find(|rule| rule.id == "modern-open-save").unwrap();
+        assert_eq!(
+            modern.matcher.requires.len(),
+            1,
+            "用户规则应覆盖同 id 的内置规则"
+        );
+
+        restore(previous);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn user_rule_cache_reflects_edits_and_deletions() {
+        let _guard = serialize();
+        let root = std::env::temp_dir().join(format!("ctrlg-cache-{}", std::process::id()));
+        let previous = with_rules_dir(&root);
+        let path = root.join("CtrlG").join("rules").join("custom.json");
+        std::fs::write(&path, r##"{"schema":1,"id":"cached-rule","match":{"windowClass":"A","requires":[]}}"##)
+            .expect("write");
+        let find = |id: &str| user_rules().into_iter().find(|rule| rule.id == id);
+
+        assert!(find("cached-rule").is_some());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(&path, r##"{"schema":1,"id":"cached-rule","match":{"windowClass":"B","requires":[]}}"##)
+            .expect("rewrite");
+        let rule = find("cached-rule").expect("改内容后仍应存在");
+        assert_eq!(rule.matcher.window_class.as_deref(), Some("B"), "缓存应按 mtime 失效");
+        std::fs::remove_file(&path).expect("remove");
+        assert!(find("cached-rule").is_none(), "删除后不应再出现");
+
+        restore(previous);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
