@@ -60,18 +60,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tests\acceptance_test.ps1 -M
 
 ## MVP 相对 DESIGN.md v1 的差距
 
-- 单对话框类型收窄：只服务新式文件对话框（打开 / 另存为，导航型）；选文件夹型不接管
-  （签名自然排除），旧式 `GetOpenFileName` 不识别（未做 spike）。
+- 对话框覆盖：新式系统对话框、AutoCAD 经典对话框、WPS 自绘对话框已接入；选文件夹型不接管，
+  旧式 `GetOpenFileName` 不识别（未做 spike）。
 - 失败兜底 UI：只有托盘气泡通知，未实现「路径 + 复制」兜底面板。
-- 忽略规则 / 外置规则 / 快照：未实现，行为全部内置。
+- 忽略规则 / 快照：未实现；外置规则已实现（见 `docs/adapters.md`，规则文件放在 exe 同目录
+  或 `%LOCALAPPDATA%\CtrlGules`，改完即生效）。
 - 全局 `Ctrl+G` 快捷键列入后续评估。
 
 ## 已知缺口（记录到此，供收敛时处理）
 
-1. **浮层 ListView 对辅助技术不可读**：本进程加载的 comctl32 v6 未应答
-   `WM_GETOBJECT`（UIA/MSAA 都拿不到条目；对照：.NET 宿主进程的控件正常）。
-   嵌入 comctl6 依赖清单、显式加载 oleacc.dll 均未解决，根因未明。
-   影响：屏幕阅读器读不到列表；自动化测试改用「日志 + 窗口几何坐标」点击。
+1. ~~浮层 ListView 对辅助技术不可读~~ **已澄清为误判**（2026-11-29 复测）：本进程的
+   comctl32 v6 正常应答 UIA，但**只在列表处于视觉激活态时**才建立辅助树。之前的探测
+   发生在浮层已隐藏或无焦点时，因此拿到空条目。现在 `LVM` 子控件可被 UIA 读到
+   `ListItem` 及其路径文本；自动化测试仍用「日志 + 窗口几何」是为了不依赖焦点状态。
 2. **Windows 11 26100（24H2）的 Shell 窗口项不再暴露 `IWebBrowser2`**（QI 返回
    E_NOINTERFACE），取 `HWND/LocationURL` 需走基类 `IWebBrowserApp`。Pane 源码的
    取法（QI IWebBrowser2）在本机此版本上会失效——见 `examples/shelltest.rs`。
