@@ -1,7 +1,7 @@
 # CtrlG
 
 Windows 常驻小工具：文件「打开 / 另存为」对话框出现时，自动在对话框旁吸附一个目录浮层，
-点击某项即把对话框切到该目录。功能对标 Listary 的 Quick Switch（`Ctrl+G`）。
+点击某项即把对话框切到该目录。
 
 **下载**：[最新 Release](https://github.com/AfeyGu/CtrlG/releases) —— 解压后双击 `ctrlg.exe` 即可运行，
 `rules/` 目录是可编辑的适配规则（改完即生效，无需重启）。
@@ -64,8 +64,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tests\acceptance_test.ps1 -M
   旧式 `GetOpenFileName` 不识别（未做 spike）。
 - 失败兜底 UI：只有托盘气泡通知，未实现「路径 + 复制」兜底面板。
 - 忽略规则 / 快照：未实现；外置规则已实现（见 `docs/adapters.md`，规则文件放在 exe 同目录
-  或 `%LOCALAPPDATA%\CtrlGules`，改完即生效）。
-- 全局 `Ctrl+G` 快捷键列入后续评估。
+  或 `%LOCALAPPDATA%\CtrlG
+ules`，改完即生效）。
 
 ## 已知缺口（记录到此，供收敛时处理）
 
