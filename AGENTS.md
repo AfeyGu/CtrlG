@@ -4,7 +4,7 @@ CtrlG 在 Windows 托盘常驻，帮助「打开 / 另存为」对话框复用�
 
 接手先查当前进度、验收基线和下一步候选。功能状态、下一步或验收结论变化时同步更新进度页。 [PRD.md](PRD.md)
 
-实现细节按任务查阅。 [整体设计](docs/DESIGN.md) · [对话框类型档案](docs/dialogs/_index.md) · [界面方案](docs/UI.md)
+实现细节按任务查阅。 [整体设计](docs/DESIGN.md) · [对话框类型档案](docs/dialogs/_index.md) · [界面方案](docs/UI.md) · [新增目录来源](docs/cookbook/add-source.md)
 
 ## 常用命令
 
