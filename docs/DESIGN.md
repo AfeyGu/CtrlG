@@ -135,12 +135,12 @@ L5 反馈层   成功 / 疑似成功（提交型）/ 降级 / 未识别 四类�
 
 ### 5.2 取路径侧：当前打开目录的有序、去重列表
 
-- **多源平权**：Explorer / Directory Opus / Total Commander / XYPlorer 等无高低之分，各自贡献当前打开的目录。
+- **多源平权**：Explorer / Directory Opus / Total Commander / Arke / XYPlorer 等无高低之分，各自贡献当前打开的目录。
 - **排序**：第一优先 = **最近一次获得焦点的文件管理器窗口的激活标签路径**；其余目录去重后罗列。DOpus 列出**全部标签页**，激活的那个打头；标签之间的先后无接口可查，按枚举顺序兜底。
 - **MRU 判定**：采用「激活顺序近似」——常驻记录文件管理器窗口的焦点变化，触发时刻才枚举各源路径。不持久化历史、不常驻轮询路径变化。已知缺口：同一窗口内多个标签之间的先后无法精确区分，按标签顺序 / Z 序兜底。
 - **空列表**：没有任何可用目录时浮层照常弹出，列表显示单行空态（点击无操作），日志记「无目录」；不持久化历史是 v1 的范围（「最近用过」留二期）。
 - **不去重当前目录**（用户决策）：与对话框当前目录相同的项照常显示，点击为原地幂等跳转（零写入零副作用）。
-- **已接入的源**包括 Explorer（`IShellWindows`）、Directory Opus（DOpusRT `paths`）和 Total Commander（窗口消息读取两栏当前目录，`SAVETABS2` 补齐后台标签）。共用窗口激活顺序和路径去重，切回自动跳转取最近获焦窗口的活动目录。 [Total Commander 设置和查询边界](total-commander.md)
+- **已接入的源**包括 Explorer（`IShellWindows`）、Directory Opus（DOpusRT `paths`）、Total Commander（窗口消息读取两栏当前目录，`SAVETABS2` 补齐后台标签）和 Arke（集成 API 的 `WM_COPYDATA`，一次拿全部窗口、标签与窗格）。共用窗口激活顺序和路径去重，切回自动跳转取最近获焦窗口的活动目录。 [Total Commander 设置和查询边界](total-commander.md) · [Arke 接口](arke.md)
 - **`IShellWindows` 降级为一个源**：它枚举注册到 Shell 的窗口（Explorer 系），不覆盖 DOpus 等自绘第三方管理器（枚举范围待核）。[3] 支持 DOpus 靠的是「窗口距离」启发式，正说明不能靠标准 Shell COM 枚举统一处理。
 - 每源须提供独立适配；标题解析只作兜底（会随语言 / 布局 / 版本失效）。提权窗口读不到时明确降级并告知，不猜测。
 

@@ -4,7 +4,7 @@
 #   单测：CLSID 激活 / Shell 项 QI IWebBrowserApp / 已知文件夹显示名反查 / 地址解析
 #   验收：save(另存为主链路) / open(控件树重建) / savekf(已知文件夹) +
 #         浮层保留·对话框前台·原地再点·Esc 两段（全模式附加断言）+
-#         Opus（源目录与切回跳转）和 Total Commander（双栏标签、排序、回退）
+#         Opus（源目录与切回跳转）和 Total Commander（双栏标签、排序、回退）和 Arke（标签目录、切回跳转）
 param([string]$Exe = '')
 # 不用 $ErrorActionPreference='Stop'：cargo 的编译进度走 stderr，会被 PS 包装成 ErrorRecord
 # 导致脚本静默终止；一律以 $LASTEXITCODE 判定成败。
@@ -34,6 +34,10 @@ elseif ($LASTEXITCODE -ne 0) { $fails++ }
 Write-Host '-- acceptance Total Commander'
 powershell -NoProfile -ExecutionPolicy Bypass -File tests\total_commander_acceptance.ps1 -ExePath $Exe
 if ($LASTEXITCODE -eq 2) { Write-Host 'NOTE  Total Commander 验收跳过（未找到程序）' -ForegroundColor Yellow }
+elseif ($LASTEXITCODE -ne 0) { $fails++ }
+Write-Host '-- acceptance Arke（Arke 源）'
+powershell -NoProfile -ExecutionPolicy Bypass -File tests\arke_acceptance.ps1 -ExePath $Exe
+if ($LASTEXITCODE -eq 2) { Write-Host 'NOTE  Arke 验收跳过（未运行）' -ForegroundColor Yellow }
 elseif ($LASTEXITCODE -ne 0) { $fails++ }
 if ($fails -gt 0) {
     Write-Host "==== 验证失败：$fails 个模式未通过 ====" -ForegroundColor Red

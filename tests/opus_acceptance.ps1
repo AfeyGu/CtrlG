@@ -103,6 +103,9 @@ try {
     Opus-Go $dirA
     $now = @(Read-OpusPaths | Where-Object { $_.tab_state -eq '1' })
     Check 'Opus 源标签已切到 A' ($now.Count -eq 1 -and $now[0].path -ieq $dirA) ("now=" + ($now | ForEach-Object { $_.path }))
+    # 列表首项按「最近获焦的文件管理器窗口」定。本机同时开着 Arke 等其他源时，
+    # 不把 Opus 切到前台就断言首项是 Opus 会偶发失败——先切过去，让 MRU 指向它。
+    Check '切到 Opus 窗口（决定列表首项）' (Activate $listerHwnd)
     $savedAppData = $env:LOCALAPPDATA
     $env:LOCALAPPDATA = $appData
     try { $ctrlg = Start-Process -FilePath $ExePath -PassThru }

@@ -5,7 +5,7 @@ CtrlG 是 Windows 托盘工具。在打开或另存为文件时，可以复用�
 ## 接手先看
 
 - **当前阶段** 原型可用，按实际使用反馈逐步补功能。`cargo build --release` 生成 `target\release\ctrlg.exe`，双击启动后可在托盘找到。
-- **最近完成** 目录浮层使用圆角面板与两行排版，最多露出 5 项，其余用滚轮逐行滚动，不显示滚动条。 [界面规格](docs/UI.md#原生浮层) · [长列表验收](tests/total_commander_acceptance.ps1)
+- **最近完成** 接入 Arke 目录来源：走它的集成 API 拿全部窗口、标签与窗格的目录，切回对话框时自动跳转，随 `tools\verify.ps1` 一键验收。 [接口](docs/arke.md)
 - **当前任务** 按日常使用反馈收敛文件管理器和对话框兼容性。 [待排期](#待排期)
 - **后续兼容性** 用日常软件试用打开和另存为，确认识别、跳转、文件名保留和切回自动跳转，再按实际遇到的问题排兼容性工作。
 
@@ -19,6 +19,7 @@ CtrlG 是 Windows 托盘工具。在打开或另存为文件时，可以复用�
 | 切到资源管理器再切回同一个对话框 | 重新读取最近激活的资源管理器窗口的目录，与对话框当前目录不同时自动跳转。在已打开的资源管理器窗口内换目录也会读取新位置。新开对话框时由用户点选。 | `ab7e83b` · [验收脚本](tests/acceptance_test.ps1) |
 | 在 Directory Opus 里选目录 | Opus 各窗口的全部标签页、资源管理器各窗口的当前目录一起进列表，按窗口最近获焦倒序、激活标签打头，重复路径去重。在 Opus 里换目录后切回对话框，自动跳到新位置。 | — · [验收脚本](tests/opus_acceptance.ps1) |
 | 在 Total Commander 里选目录 | 两栏当前目录及可导出的后台标签进入同一列表。切回对话框时用最近获焦窗口的操作栏目录。 | — · [设置](docs/total-commander.md#启用后台标签) · [验收脚本](tests/total_commander_acceptance.ps1) |
+| 在 Arke 里选目录 | 全部窗口、标签与窗格的目录进入同一列表，激活标签的活动窗格打头。在 Arke 里换目录后切回对话框，自动跳到新位置。 | — · [接口](docs/arke.md) · [验收脚本](tests/arke_acceptance.ps1) |
 
 ## Directory Opus 支持
 
@@ -54,6 +55,12 @@ Opus 验收环境为 Windows 11 25H2 x64 与 Directory Opus 13.25.0.0。验证�
 - CtrlG 只向实际登记了导出命令的实例请求后台标签。命令缺席时静默读取两栏当前目录。导出失败或操作栏停在虚拟位置时，显示可用的两栏当前目录及其他来源的候选。活动目录不可用时切回停在原位置。 [查询边界](docs/total-commander.md#查询受限时)
 - 本机在 TC 11.58 x64 验证了两栏后台标签、Unicode 路径、系统文档目录、重复路径、两个 TC 窗口切换、右栏活动标签自动跳转、文件名保留和压缩包回退。混合已登记和未登记的实例时，实测另存为弹出和点选刷新均无提示音。 [验收脚本](tests/total_commander_acceptance.ps1)
 
+## Arke 支持
+
+- Arke 自带给外部工具的集成 API。CtrlG 向它的 `ArkeWindow` 发一条 `WM_COPYDATA`，同步拿到全部窗口、标签、窗格的位置，不注入、不解析界面文本。 [接口与本机实测](docs/arke.md)
+- 每个窗口的每个标签、每个窗格的目录都进列表（虚拟位置除外），最近获焦窗口的激活标签活动窗格排第一并决定切回时的自动跳转。Arke 以管理员身份运行时不放行消息，只在日志记一条，不打扰用户。
+- 本机在 Arke 0.10.3 验证了目录进列表并排第一、在 Arke 里换目录后切回自动跳转、跳转后对话框仍打开。 [验收脚本](tests/arke_acceptance.ps1)
+
 ## 待排期
 
 - **目录来源** 资源管理器多标签的活动标签识别待验证。Opus 单栏、虚拟位置和多窗口跨来源排序待补真实窗口验收。 [取路径设计](docs/DESIGN.md#52-取路径侧当前打开目录的有序去重列表)
@@ -65,7 +72,7 @@ Opus 验收环境为 Windows 11 25H2 x64 与 Directory Opus 13.25.0.0。验证�
 
 ## 验收与文档入口
 
-Windows 11 x64 上于 2026-11-27 通过 release 构建、13 项 Rust 单测、`save`、`open`、`savekf` 三种对话框验收及 Opus、Total Commander 专项验收。本轮有其他 Explorer 窗口提供目录，通用验收跳过了空列表断言。 [一键验证脚本](tools/verify.ps1) · [运行方式](README.md#验收)
+Windows 11 x64 上于 2026-11-30 通过 release 构建、30 项 Rust 单测、`save`、`open`、`savekf` 三种对话框验收及 Opus、Total Commander、Arke 专项验收。本轮有其他 Explorer 窗口提供目录，通用验收跳过了空列表断言；Opus 的源查询超时与 Total Commander 的滚动位置断言各有偶发未过，两者在改动前的提交上同样可复现。 [一键验证脚本](tools/verify.ps1) · [运行方式](README.md#验收)
 
 - 开工命令和跨文件流程见 [AGENTS.md](AGENTS.md)。
 - 识别、跳转、权限和失败处理的技术约定见 [整体设计](docs/DESIGN.md)。

@@ -5,6 +5,7 @@
 // 常驻托盘工具：Windows 子系统，双击不弹控制台；日志走文件（log.rs）。
 #![windows_subsystem = "windows"]
 
+mod arke;
 mod dialog;
 mod icon;
 mod log;
@@ -41,8 +42,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetForegroundWindow, SetTimer, TrackPopupMenu, TranslateMessage, CS_DROPSHADOW,
     EVENT_OBJECT_DESTROY, EVENT_SYSTEM_FOREGROUND, HICON, IDC_ARROW, IDI_APPLICATION, MF_STRING,
     MSG, PM_REMOVE, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_STYLE,
-    WINEVENT_OUTOFCONTEXT, WM_NULL, WM_QUIT, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW,
-    WNDCLASS_STYLES, WNDPROC, WS_OVERLAPPED,
+    WINEVENT_OUTOFCONTEXT, WM_COPYDATA, WM_NULL, WM_QUIT, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER,
+    WNDCLASSW, WNDCLASS_STYLES, WNDPROC, WS_OVERLAPPED,
 };
 
 use dialog::{DlgControls, ResolveOutcome};
@@ -78,6 +79,8 @@ struct DirectoryQuery {
     resume: bool,
     started_at: u32,
     opus: Option<opus::Query>,
+    /// 待查询的 Arke 窗口（应答里带它的全部窗口，问哪个都一样）。只查一次。
+    arke: Option<HWND>,
     total_commander: std::vec::IntoIter<HWND>,
     directories: Vec<sources::Directory>,
 }
@@ -113,6 +116,8 @@ pub unsafe fn app() -> &'static mut App {
 
 unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
+        // Arke 在自己处理这条消息的过程中把应答发回本窗口；只接它、不碰 App。
+        WM_COPYDATA if arke::receive(lp) => LRESULT(0),
         WM_APP_TRAY => {
             if lp.0 as u32 == WM_RBUTTONUP {
                 show_tray_menu(hwnd);
@@ -247,7 +252,7 @@ unsafe fn handle_foreground(hwnd: HWND, event_time: Option<u32>) {
     if sources::is_explorer_class(&name)
         || matches!(
             name.as_str(),
-            opus::LISTER_CLASS | total_commander::WINDOW_CLASS
+            opus::LISTER_CLASS | total_commander::WINDOW_CLASS | arke::WINDOW_CLASS
         )
     {
         app.seq += 1;
@@ -452,12 +457,14 @@ unsafe fn request_directories(dialog: HWND, resume: bool) {
     let revision = app.directory_revision;
     let started_at = GetTickCount();
     let opus = opus::Query::start();
+    let arke = arke::window();
     if SetTimer(Some(app.host), TIMER_DIRECTORIES, 20, None) != 0 {
         app.directory_query = Some(DirectoryQuery {
             dialog,
             resume,
             started_at,
             opus,
+            arke,
             total_commander: total_commander::windows().into_iter(),
             directories: Vec::new(),
         });
@@ -490,12 +497,19 @@ unsafe fn tick_directory_query() {
     if query.opus.is_some() {
         return;
     }
+    // Arke 的应答在本轮发送期间经本窗口过程送回来，会重入本函数：先把查询从 App 里摘出来，
+    // 重入的那一次拿不到查询，直接返回。
     let Some(query) = app.directory_query.take() else {
         return;
     };
     let revision = app.directory_revision;
     let _ = KillTimer(Some(app.host), TIMER_DIRECTORIES);
-    show_directories(query.dialog, query.resume, revision, query.directories);
+    let mut dirs = query.directories;
+    // 一次应答就含 Arke 的全部窗口与标签，问一次即可；超时自行放弃，不拖住其他源。
+    if let Some(hwnd) = query.arke {
+        dirs.splice(..0, arke::collect(hwnd, app.host));
+    }
+    show_directories(query.dialog, query.resume, revision, dirs);
 }
 
 unsafe fn show_directories(

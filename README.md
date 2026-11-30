@@ -7,7 +7,7 @@ Windows 常驻小工具：文件「打开 / 另存为」对话框出现时，自
 `rules/` 目录是可编辑的适配规则（改完即生效，无需重启）。
 
 支持 Windows 自带文件对话框、AutoCAD 经典对话框、WPS 自绘对话框；目录来源支持资源管理器、
-Directory Opus、Total Commander。
+Directory Opus、Total Commander、Arke。
 
 设计全貌见 `docs/DESIGN.md`（v1 方案），适配规则格式见 `docs/adapters.md`。
 
@@ -25,12 +25,12 @@ cargo run
 - 双击 `target\release\ctrlg.exe` 即常驻托盘（Windows 子系统，无控制台窗口；托盘图标右键 → 退出）。
   日志：`%LOCALAPPDATA%\CtrlG\ctrlg.log`（开发时 `cargo run` 从终端启动，stderr 同步输出）。
 - 前台事件触发浮层。跳转走 `WM_SETTEXT → CBN_EDITCHANGE → WM_COMMAND(IDOK)`，读回地址栏校验落点，再恢复用户输入的文件名。
-- Windows 文件资源管理器、Directory Opus 和 Total Commander 的目录按窗口激活顺序合并去重。Total Commander 的后台标签需登记一次导出命令。目录为空时显示一行提示。 [Total Commander 设置](docs/total-commander.md#启用后台标签)
+- Windows 文件资源管理器、Directory Opus、Total Commander 和 Arke 的目录按窗口激活顺序合并去重。Total Commander 的后台标签需登记一次导出命令。目录为空时显示一行提示。 [Total Commander 设置](docs/total-commander.md#启用后台标签) · [Arke 接口](docs/arke.md)
 - 跳转后和点击对话框内部时，列表继续显示。切到其他窗口或按 Esc 时收起，切回时重显。列表收起后再按 Esc，由文件对话框处理。
 
 ## 验收
 
-一键验证包含编译、单测、三种对话框模式和文件管理器专项验收。
+一键验证包含编译、单测、三种对话框模式和文件管理器专项验收（资源管理器、Directory Opus、Total Commander、Arke；某个管理器未运行或未安装时跳过）。
 
 ```
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\verify.ps1
