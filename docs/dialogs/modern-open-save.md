@@ -73,7 +73,7 @@ WPS 的另存为是自家 Qt 对话框（`KcfdFileDialog`，零子 HWND，无路
 
 ## 不走的路径（实测证伪或设计排除）
 
-- 向 `Edit` 发 `WM_KEYDOWN(VK_RETURN)`：不触发导航（实测 E5）。
+- E5 向该用例选取的 `Edit` 发回车未触发导航。向地址栏编辑态的输入框发回车是另一条待验证路线。 [E5 实测](../pane-notes.md#3-本机复测2026-11-27designmd-16-触发结论裁决) · [两种写入路线](techniques.md#目录写入的两条路线)
 - UIA `ValuePattern::SetValue` 写地址栏 / 文件名框：控件不支持该 Pattern（实测）。
 - 进程内注入 + `IFileDialog::SetFolder`：整个路线排除（DESIGN 4.3）。
 - `BM_CLICK` 打真按钮、`WM_COMMAND` lParam=0、无尾斜杠：实测均可导航（E3/E4/E2），实现取 `WM_COMMAND` 定向发送，其余作对照记录，不作依赖。

@@ -4,7 +4,9 @@ CtrlG 在 Windows 托盘常驻，帮助「打开 / 另存为」对话框复用�
 
 接手先查当前进度、验收基线和下一步候选。功能状态、下一步或验收结论变化时同步更新进度页。 [PRD.md](PRD.md)
 
-实现细节按任务查阅。 [整体设计](docs/DESIGN.md) · [对话框类型档案](docs/dialogs/_index.md) · [界面方案](docs/UI.md) · [新增目录来源](docs/cookbook/add-source.md)
+对话框覆盖缺口与验收条件见 [兼容性 TODO](docs/dialogs/TODO.md)。
+
+实现细节按任务查阅。 [整体设计](docs/DESIGN.md) · [对话框类型档案](docs/dialogs/_index.md) · [界面方案](docs/UI.md) · [新增目录来源](docs/cookbook/add-source.md) · [发布流程](docs/cookbook/release.md)
 
 ## 常用命令
 
@@ -12,12 +14,19 @@ CtrlG 在 Windows 托盘常驻，帮助「打开 / 另存为」对话框复用�
 cargo build --release                                    # 构建，产物 target\release\ctrlg.exe（双击常驻托盘）
 cargo test --release                                     # 全部单测
 cargo test --release shell_item                          # 只跑名字匹配的单测（如 shell_item / parse_known）
+cargo fmt --check                                        # CI 会查，提交前先跑
 cargo run --example shelltest                            # Shell 窗口枚举诊断样例
-powershell -NoProfile -ExecutionPolicy Bypass -File tools\verify.ps1          # 编译、单测、三模式及 Opus / Total Commander 验收
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\verify.ps1          # 编译、单测、三模式对话框 + Opus / Total Commander / Arke 验收
 powershell -NoProfile -ExecutionPolicy Bypass -File tests\acceptance_test.ps1 -Mode save   # 单模式验收（open / savekf 同理）
 ```
 
-改动后运行 `tools\verify.ps1`。本机工作区的历史问题与用例对照见 `.agents/notes/2026-11-27-mvp开发踩坑与裁决.md` §12。
+运行期日志一行一条：`%LOCALAPPDATA%\CtrlG\ctrlg.log`（`cargo run` 时 stderr 同步输出），
+「识别 / 弹出 / 成功 / 自动成功 / 疑似成功 / 失败 / 降级 / 能力不全」这些 tag 是排查的唯一入口。
+
+改动后运行 `tools\verify.ps1`。本机工作区的历史问题与用例对照见 `.agents/notes/2026-11-27-mvp开发踩坑与裁决.md` §12
+（`.agents/` 被 gitignore，只在作者机器上，新克隆的仓库里没有）。
+
+产品名叫 CtrlG 但**不提供任何全局快捷键**，交互全靠自动弹出与点击；命名是历史遗留。
 
 ## 大局架构
 
@@ -45,8 +54,27 @@ handle_foreground → pending(40ms 重试识别，子控件树异步就绪)
 `closed` 集合只记技术性不可服务（权限不足/能力不全/未识别）；Esc、切走前台只是隐藏，
 重聚焦对话框重新取列表再弹。
 
+识别与写侧都受规则引擎支配，不是硬编码：`dialog::resolve` 保留三条文件名框硬判据（Pane 移植）
+加 `from_rules` 兜底，`dialog::jump` 是「命中规则即走 `rules::run`，否则走内置实现」。命中后写哪个
+控件、发什么消息、什么算成功全由 json 描述——加软件支持优先改规则文件，别加分支。
+
+- 内置规则用 `include_str!` 编进程序，`assets/rules/*.json` 是唯一来源；用户规则在 exe 同目录
+  `rules\` 与 `%LOCALAPPDATA%\CtrlG\rules`，改完即生效。新增内置规则要同时改 `BUILTIN` 与
+  `seed_user_rules` 里的 `files` 表，两者按下标一一对应。 [规则格式](docs/adapters.md)
+- 识别每 40ms 跑一轮：内置规则静态缓存（`OnceLock`）、文件按 mtime+大小缓存、控件快照按需重建，
+  任何一环退回每轮重新解析都会因时序漂移选错目标目录。
+- 多条规则同时命中时取 `requires` 最多的一条，数量相同则不接管并记日志（宁可漏不可错）。
+
+目录来源有两处**不报错、只静默失准**的接线：新源的窗口类名要加进 `handle_foreground` 的 MRU
+白名单（漏了则它永远排不上序、切回时不自动跳），`Directory.hwnd` 要填顶层句柄、`active` 要按每个
+窗口各自标（含后台窗口）。改完对照检查这两处。 [新增目录来源](docs/cookbook/add-source.md)
+
 写侧纪律：对目标对话框只发定向 `SendMessageTimeoutW`（`dialog.rs::send`），禁注入；
 UIA 只读（`uia.rs`）；改 `dialog.rs::jump` 的消息序列/恢复时序前先读踩坑笔记。
+
+构建：`build.rs` 嵌应用清单（声明 comctl32 v6，缺了 ListView 没有 UIA provider，浮层对读屏不可见）
+与 exe 图标（`assets/app.ico` ← `tools/make_icon.py`）。CI 只跑 build + test + `cargo fmt --check`；
+需要真实桌面和外部软件的验收一律本地跑（退出码 2 = 未安装，跳过）。
 
 ## 平台事实（Win11 26100 实测，反直觉且已进回归用例）
 
@@ -56,4 +84,7 @@ UIA 只读（`uia.rs`）；改 `dialog.rs::jump` 的消息序列/恢复时序前
 - 点浮层会把激活沿 owner 链转移走，跳转尾部必须 `SetForegroundWindow` 拉回对话框。
 - DOpusRT `paths` 一次返回全部标签（含后台标签），`active_tab` 标记各栏当前可见的那条；双栏 `tab_state=1` = 源栏，单栏下 `tab_state` 是跨窗口的 source/destination/off 状态，不能用它挑栏：先看「该窗口可见标签是否唯一」，再才用 `tab_state=1` 区分双栏。
 - Total Commander 通过窗口消息读取活动栏和当前目录，后台标签使用 `SAVETABS2`。锁定标签的导出路径可与当前地址不同，压缩包作为活动位置时导出会弹错误。 [Total Commander 接入](docs/total-commander.md)
+- Arke 的应答是**同步**到达的（它在我们处理 `WM_COPYDATA` 期间把应答回发本窗口）：发送时不能带
+  `SMTO_BLOCK`（会互等到超时），且必须容忍重入——`tick_directory_query` 先把查询从 `App` 里
+  `take()` 出来再发送，重入的那一层拿不到就直接返回。 [Arke 接口](docs/arke.md)
 - 本进程清单声明 UTF-8 活动代码页，`CP_ACP` 是 65001。解析外部程序写出的 ANSI 文本（如 TC 的 `.tab`）必须用系统默认 ANSI 代码页；`GetLocaleInfoW` 的返回串带结尾 NUL。

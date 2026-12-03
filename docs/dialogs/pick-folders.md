@@ -1,21 +1,15 @@
 # 选文件夹对话框（FOS_PICKFOLDERS）
 
-> 状态：**不接管**。机制上被识别签名自然排除，非静默吞掉——见下。
+> 新式选文件夹窗口**待支持**。本机复现了误弹浮层和跳转失败后路径残留。
 
-## 识别特征与排除机制
+## 本机实测
 
-- 有可见 `SHELLDLL_DefView` + 可见 `Button(IDOK)`（底座满足），但**没有文件名框**；`resolve` 的三条文件名框规则全部落空，返回「不接管」。
-- MVP 日志记「DefView+IDOK 但无文件名框（选文件夹型？不接管）」，同一窗口存活期内不再重试。
+- 用 `IFileOpenDialog` 设置 `FOS_PICKFOLDERS` 打开真实新式选择器。窗口含可见的 `SHELLDLL_DefView` 和 `Button(IDOK)`，且有直接挂在对话框下的可见 `Edit(0x480)`，即「文件夹」输入框。CtrlG 把它当成普通文件名框并弹出浮层。 [识别代码](../../src/dialog.rs)
+- 点选一项目录后，`modern-open-save` 已写入目标路径，通知 `CBN_EDITCHANGE` 时失败。规则在触发 `IDOK` 和恢复输入之前退出。对话框仍开着，目标路径留在待确认的「文件夹」框中。 [规则步骤](../../assets/rules/modern-open-save.json) · [写入与编辑通知](../../src/rules.rs)
+- 同机的 Windows PowerShell 5.1 `FolderBrowserDialog` 探针弹出 `SHBrowseForFolder` 目录树。新式选择器的回归用例须直接创建 `IFileOpenDialog + FOS_PICKFOLDERS`。
 
-## 为什么不接管（不是技术做不到）
+## 识别与导航方案
 
-- 这是**提交型**语义：往它写目录路径 + IDOK，效果是「选定该文件夹并关闭窗口」，与新式打开/另存为的「导航不关窗」共用同一套写路径，会把「跳转」误做成「选定」。DESIGN 5.3 把提交型的收尾定义为「窗口关闭视为疑似成功」，与导航型的校验、恢复文件名两步完全不兼容。
-- 类型判定先于写侧：启用前提之一是能可靠区分「选文件夹」与「另存为」——手段候选是比对 IDOK 按钮文本与 `comdlg32.dll` 本地化资源串（439=「选择文件夹」；Pane `DialogTracker.h` 的做法，随系统语言自适应）。
+WinShun 结合新式控件布局、文件名组合框与顶层 `Edit(0x480)` 区分打开、另存为和选文件夹。CtrlG 需要在真实三类窗口上验证这一组合特征。Pane 还有比对 `comdlg32.dll` 本地化按钮文本的做法。 [WinShun 类型识别](https://github.com/LingCore/WinShun/blob/v0.64.0/src/app/platform/FileDialog.cpp#L852-L873) · [Pane 调研](../pane-notes.md#25-浮条跟随)
 
-## 启用条件（远期，未排期）
-
-1. comdlg32 资源串三态判定（打开 369? / 保存 / 选择文件夹 439）实测；
-2. 提交型收尾语义：IDOK 后窗口关闭 = 成功（无地址栏校验、无文件名恢复），失败超时降级告知；
-3. 新验收用例：宿主弹 `FolderBrowserDialog` 等价物 + 断言「选定目录 == 目标且窗口关闭、宿主收到结果」。
-
-对用户可见的边界（如实）：选文件夹对话框目前不弹浮层，与普通不识别窗口表现一致。
+「选择文件夹」按钮会把当前选择交给宿主并关闭窗口。目录跳转走地址栏，读回目标目录后保持窗口，由用户最后确认。地址栏无法导航时结束本次操作。误接管修复与专用导航的验收见 [兼容性 TODO](TODO.md)。 [WinShun 目录跳转分派](https://github.com/LingCore/WinShun/blob/v0.64.0/src/app/platform/FileDialog.cpp#L992-L1022)

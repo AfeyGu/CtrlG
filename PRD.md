@@ -64,7 +64,7 @@ Opus 验收环境为 Windows 11 25H2 x64 与 Directory Opus 13.25.0.0。验证�
 ## 待排期
 
 - **目录来源** 资源管理器多标签的活动标签识别待验证。Opus 单栏、虚拟位置和多窗口跨来源排序待补真实窗口验收。 [取路径设计](docs/DESIGN.md#52-取路径侧当前打开目录的有序去重列表)
-- **对话框兼容** 选文件夹和旧式文件对话框待分别验证跳转和提交行为。Windows 10、ARM64 的支持范围待实测。 [类型档案](docs/dialogs/_index.md) · [待验证事项](docs/DESIGN.md#6-未决事项)
+- **对话框兼容** 已复现新式选文件夹误接管。地址栏优先、旧式窗口及应用专用窗口待验证。Windows 10、ARM64 的支持范围待实测。 [兼容性 TODO](docs/dialogs/TODO.md) · [类型档案](docs/dialogs/_index.md)
 - **失败处理和诊断** 跳转失败时已有托盘气泡。路径复制、托盘保存现场、忽略规则待实现；
   外置规则已实现（`%LOCALAPPDATA%\CtrlGules` 或 exe 同目录，改完即生效）。
   [失败处理与规则设计](docs/DESIGN.md#53-改对话框侧按环节分工) · [规则格式](docs/adapters.md)
@@ -72,7 +72,7 @@ Opus 验收环境为 Windows 11 25H2 x64 与 Directory Opus 13.25.0.0。验证�
 
 ## 验收与文档入口
 
-Windows 11 x64 上于 2026-11-30 通过 release 构建、30 项 Rust 单测、`save`、`open`、`savekf` 三种对话框验收及 Opus、Total Commander、Arke 专项验收。本轮有其他 Explorer 窗口提供目录，通用验收跳过了空列表断言；Opus 的源查询超时与 Total Commander 的滚动位置断言各有偶发未过，两者在改动前的提交上同样可复现。 [一键验证脚本](tools/verify.ps1) · [运行方式](README.md#验收)
+2026-12-03 在 Windows 11 x64 上通过 release 构建、30 项 Rust 单测、`save`、`open`、`savekf` 三种对话框验收及 Arke 专项验收。其他 Explorer 窗口仍提供目录，空列表断言跳过。Opus 因未读到当前源目录跳过。Total Commander 的「列表刷新后保留滚动位置」断言在全量验收和单独复跑中均失败。2026-11-30 的全套验收通过，Opus 源查询超时与 Total Commander 滚动位置断言均有偶发失败记录，且此前可复现。 [一键验证脚本](tools/verify.ps1) · [运行方式](README.md#验收)
 
 - 开工命令和跨文件流程见 [AGENTS.md](AGENTS.md)。
 - 识别、跳转、权限和失败处理的技术约定见 [整体设计](docs/DESIGN.md)。

@@ -60,8 +60,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tests\acceptance_test.ps1 -M
 
 ## MVP 相对 DESIGN.md v1 的差距
 
-- 对话框覆盖：新式系统对话框、AutoCAD 经典对话框、WPS 自绘对话框已接入；选文件夹型不接管，
-  旧式 `GetOpenFileName` 不识别（未做 spike）。
+- 已接入新式系统「打开／另存为」、AutoCAD 经典对话框和 WPS 自绘对话框。新式选文件夹与旧式文件对话框待适配。 [兼容性 TODO](docs/dialogs/TODO.md)
 - 失败兜底 UI：只有托盘气泡通知，未实现「路径 + 复制」兜底面板。
 - 忽略规则 / 快照：未实现；外置规则已实现（见 `docs/adapters.md`，规则文件放在 exe 同目录
   或 `%LOCALAPPDATA%\CtrlG
