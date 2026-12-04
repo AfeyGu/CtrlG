@@ -1,6 +1,6 @@
 ﻿# CtrlG 一键验证：编译、单测、三模式对话框与文件管理器验收
 # 用法：powershell -NoProfile -ExecutionPolicy Bypass -File tools\verify.ps1 [-Exe <ctrlg.exe>]
-# 踩坑问题全部固化为用例（对照表见 .agents/notes/2026-11-27-mvp开发踩坑与裁决.md 第 12 节）：
+# 踩坑问题全部固化为用例（对照表见 .agents\memory\topics\TOPIC-005-踩坑与回归用例对照.md）：
 #   单测：CLSID 激活 / Shell 项 QI IWebBrowserApp / 已知文件夹显示名反查 / 地址解析
 #   验收：save(另存为主链路) / open(控件树重建) / savekf(已知文件夹) +
 #         浮层保留·对话框前台·原地再点·Esc 两段（全模式附加断言）+

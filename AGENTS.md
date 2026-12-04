@@ -25,8 +25,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tests\acceptance_test.ps1 -M
 排查只看 tag：`识别 / 未识别 / 能力不全 / 权限不足 / 弹出 / 成功 / 自动成功 / 疑似成功 / 失败 /
 降级 / 无目录 / 隐藏` 走主流程，`规则` 记规则接管与等待超时，`WPS` 记自绘对话框分支。
 
-改动后运行 `tools\verify.ps1`。本机工作区的历史问题与用例对照见 `.agents/notes/2026-11-27-mvp开发踩坑与裁决.md` §12
-（`.agents/` 被 gitignore，只在作者机器上，新克隆的仓库里没有）。
+改动后运行 `tools\verify.ps1`。「哪个坑被哪条用例钉住」查
+[踩坑与回归用例对照](.agents/memory/topics/TOPIC-005-踩坑与回归用例对照.md)；
+本机早期更细的历史笔记在 `.agents/notes/`（不在版本库内，新克隆的仓库没有）。
 
 验收脚本有真实副作用，动手前先看清：`tests\acceptance_test.ps1` 会 `Stop-Process -Name ctrlg`
 **杀掉正在运行的 CtrlG**，再起 Explorer 窗口、用真实鼠标点浮层；Opus / Total Commander / Arke
