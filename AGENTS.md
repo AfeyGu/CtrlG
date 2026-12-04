@@ -12,6 +12,7 @@ CtrlG 在 Windows 托盘常驻，帮助「打开 / 另存为」对话框复用�
 
 ```powershell
 cargo build --release                                    # 构建，产物 target\release\ctrlg.exe（双击常驻托盘）
+cargo build                                              # debug 构建；单跑 tests\acceptance_test.ps1 不带 -ExePath 时用它
 cargo test --release                                     # 全部单测
 cargo test --release shell_item                          # 只跑名字匹配的单测（如 shell_item / parse_known）
 cargo fmt --check                                        # CI 会查，提交前先跑
@@ -20,11 +21,17 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\verify.ps1          # 
 powershell -NoProfile -ExecutionPolicy Bypass -File tests\acceptance_test.ps1 -Mode save   # 单模式验收（open / savekf 同理）
 ```
 
-运行期日志一行一条：`%LOCALAPPDATA%\CtrlG\ctrlg.log`（`cargo run` 时 stderr 同步输出），
-「识别 / 弹出 / 成功 / 自动成功 / 疑似成功 / 失败 / 降级 / 能力不全」这些 tag 是排查的唯一入口。
+运行期日志一行一条：`%LOCALAPPDATA%\CtrlG\ctrlg.log`（`cargo run` 时 stderr 同步输出）。
+排查只看 tag：`识别 / 未识别 / 能力不全 / 权限不足 / 弹出 / 成功 / 自动成功 / 疑似成功 / 失败 /
+降级 / 无目录 / 隐藏` 走主流程，`规则` 记规则接管与等待超时，`WPS` 记自绘对话框分支。
 
 改动后运行 `tools\verify.ps1`。本机工作区的历史问题与用例对照见 `.agents/notes/2026-11-27-mvp开发踩坑与裁决.md` §12
 （`.agents/` 被 gitignore，只在作者机器上，新克隆的仓库里没有）。
+
+验收脚本有真实副作用，动手前先看清：`tests\acceptance_test.ps1` 会 `Stop-Process -Name ctrlg`
+**杀掉正在运行的 CtrlG**，再起 Explorer 窗口、用真实鼠标点浮层；Opus / Total Commander / Arke
+三个专项脚本会操作本机已打开的那些程序（收尾纪律见 [新增目录来源](docs/cookbook/add-source.md) §6.2）。
+因此验收只在能拿到真实前台的本地桌面跑，且跑之前确认用户没有正在用这些程序。
 
 产品名叫 CtrlG 但**不提供任何全局快捷键**，交互全靠自动弹出与点击；命名是历史遗留。
 
@@ -61,6 +68,12 @@ handle_foreground → pending(40ms 重试识别，子控件树异步就绪)
 - 内置规则用 `include_str!` 编进程序，`assets/rules/*.json` 是唯一来源；用户规则在 exe 同目录
   `rules\` 与 `%LOCALAPPDATA%\CtrlG\rules`，改完即生效。新增内置规则要同时改 `BUILTIN` 与
   `seed_user_rules` 里的 `files` 表，两者按下标一一对应。 [规则格式](docs/adapters.md)
+- 同名用户规则按 id 覆盖内置，且 seed 只在文件不存在时写入：改了 `assets/rules/*.json` 后
+  `<exe 同目录>\rules\` 和 `%LOCALAPPDATA%\CtrlG\rules` 里的旧副本仍会压住新版本。调试规则
+  先删这两处的同名文件，改完再启动。
+- 规则文档写了、代码**没实现**的两项，别照文档假设它们生效：`match.process` 无人读取（
+  `matches_with_title` 只看 `windowClass`/`title`/`requires`，所以进程限定条件等于没写）；
+  忽略规则 `ignore.json` 未实现，放进规则目录只会被当普通规则解析失败并记日志。
 - 识别每 40ms 跑一轮：内置规则静态缓存（`OnceLock`）、文件按 mtime+大小缓存、控件快照按需重建，
   任何一环退回每轮重新解析都会因时序漂移选错目标目录。
 - 多条规则同时命中时取 `requires` 最多的一条，数量相同则不接管并记日志（宁可漏不可错）。
@@ -69,8 +82,10 @@ handle_foreground → pending(40ms 重试识别，子控件树异步就绪)
 白名单（漏了则它永远排不上序、切回时不自动跳），`Directory.hwnd` 要填顶层句柄、`active` 要按每个
 窗口各自标（含后台窗口）。改完对照检查这两处。 [新增目录来源](docs/cookbook/add-source.md)
 
-写侧纪律：对目标对话框只发定向 `SendMessageTimeoutW`（`dialog.rs::send`），禁注入；
-UIA 只读（`uia.rs`）；改 `dialog.rs::jump` 的消息序列/恢复时序前先读踩坑笔记。
+写侧纪律：对目标对话框只发定向 `SendMessageTimeoutW`（`dialog.rs::send`），禁注入。
+无 HWND 控件链的自绘对话框（WPS 这类 Qt 窗口）才走 UIA 写值——`uia.rs` 的
+`set_value` / `click` / `key` 只服务 `wps.rs` 与规则引擎的 uia 方言，正常 `#32770` 窗口仍只用消息。
+改 `dialog.rs::jump` 的消息序列/恢复时序前先读踩坑笔记。
 
 构建：`build.rs` 嵌应用清单（声明 comctl32 v6，缺了 ListView 没有 UIA provider，浮层对读屏不可见）
 与 exe 图标（`assets/app.ico` ← `tools/make_icon.py`）。CI 只跑 build + test + `cargo fmt --check`；
