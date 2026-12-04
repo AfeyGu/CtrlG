@@ -134,4 +134,6 @@
 - [ ] `tools\verify.ps1` 里新源专项通过，**既有源没有一个因此失败**
 - [ ] 手动试一遍：在软件里换目录 → 切回对话框，确实自动跳过去了
 - [ ] `docs/<源>.md`、`DESIGN.md` §5.2、`PRD.md`、`README.md` 都更新了
-- [ ] 决定与踩坑写进 `.agents/notes/<日期>-<源>接入.md`
+- [ ] 决定与踩坑写进 [`.agents/memory/`](../../.agents/memory/INDEX.md)：判断依据与各源共用的约束
+      进 `topics/TOPIC-003-目录来源接入与多源排序.md`，本次接入的任务上下文进 `tasks/`，跨任务决策进
+      `DECISIONS.md`。（`.agents/notes/` 已废弃，且不在版本库内。）
